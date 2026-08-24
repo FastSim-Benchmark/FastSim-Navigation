@@ -1,0 +1,14 @@
+/build/
+/dist*/
+/release_*/
+/.cache/
+*.so
+*.dylib
+*.dll
+*.a
+*.lib
+*.csv
+!examples/*.csv
+*.json
+*.svg
+__pycache__/

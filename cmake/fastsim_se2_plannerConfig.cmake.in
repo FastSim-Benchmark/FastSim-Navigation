@@ -1,0 +1,21 @@
+@PACKAGE_INIT@
+
+set(FASTSIM_OMPL_ROOT "" CACHE PATH "Optional OMPL prefix")
+find_path(OMPL_INCLUDE_DIR ompl/base/spaces/DubinsStateSpace.h
+  HINTS ${FASTSIM_OMPL_ROOT}/usr/include/ompl-1.5
+  PATH_SUFFIXES ompl-1.5)
+find_library(OMPL_LIBRARY ompl
+  HINTS ${FASTSIM_OMPL_ROOT}/usr/lib/x86_64-linux-gnu)
+if(NOT OMPL_INCLUDE_DIR OR NOT OMPL_LIBRARY)
+  set(fastsim_se2_planner_FOUND FALSE)
+  set(fastsim_se2_planner_NOT_FOUND_MESSAGE
+      "OMPL was not found; set FASTSIM_OMPL_ROOT to its prefix")
+  return()
+endif()
+if(NOT TARGET OMPL::OMPL)
+  add_library(OMPL::OMPL UNKNOWN IMPORTED)
+  set_target_properties(OMPL::OMPL PROPERTIES
+    IMPORTED_LOCATION "${OMPL_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${OMPL_INCLUDE_DIR}")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/fastsim_se2_plannerTargets.cmake")

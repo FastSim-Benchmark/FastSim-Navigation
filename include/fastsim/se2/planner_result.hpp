@@ -1,0 +1,63 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "fastsim/se2/pose2d.hpp"
+
+namespace fastsim::se2 {
+
+enum class PlannerStatus {
+  SUCCESS,
+  NO_PATH,
+  TIMEOUT,
+  CANCELLED,
+  INVALID_REQUEST,
+  START_OUT_OF_BOUNDS,
+  GOAL_OUT_OF_BOUNDS,
+  START_IN_COLLISION,
+  GOAL_IN_COLLISION,
+  MAX_NODES_EXCEEDED,
+  INTERNAL_ERROR,
+};
+
+struct PlannerDiagnostics {
+  bool obstacle_heuristic_cache_hit{false};
+  double total_time_ms{0.0};
+  double search_time_ms{0.0};
+  double obstacle_heuristic_time_ms{0.0};
+  double kinematic_heuristic_time_ms{0.0};
+  double collision_check_time_ms{0.0};
+  double analytic_expansion_time_ms{0.0};
+  double smoothing_time_ms{0.0};
+  std::uint64_t expanded_nodes{0};
+  std::uint64_t generated_nodes{0};
+  std::uint64_t collision_checks{0};
+  double path_length{0.0};
+  std::uint32_t reverse_count{0};
+  std::uint32_t direction_switch_count{0};
+  std::uint32_t in_place_rotation_count{0};
+};
+
+struct PlannerResult {
+  PlannerStatus status{PlannerStatus::INTERNAL_ERROR};
+  std::string message;
+  std::vector<Pose2D> path;
+  // One motion direction per output pose: +1 forward, -1 reverse, 0 rotation.
+  std::vector<std::int8_t> directions;
+  PlannerDiagnostics diagnostics;
+  std::uint64_t map_revision{0};
+  std::uint64_t goal_revision{0};
+  std::uint64_t robot_revision{0};
+
+  bool matchesRevisions(std::uint64_t current_map_revision,
+                        std::uint64_t current_goal_revision,
+                        std::uint64_t current_robot_revision) const noexcept {
+    return map_revision == current_map_revision &&
+           goal_revision == current_goal_revision &&
+           robot_revision == current_robot_revision;
+  }
+};
+
+}  // namespace fastsim::se2
