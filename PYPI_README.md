@@ -4,6 +4,8 @@ FastSim's standalone Hybrid A* SE(2) navigation package, with a Python API and t
 
 ## Installation
 
+Installing the prebuilt PyPI package is the recommended option for Python users. The same navigation implementation can also be built from the source repository for C++ embedding or project development.
+
 The published distribution supports:
 
 - CPython 3.12

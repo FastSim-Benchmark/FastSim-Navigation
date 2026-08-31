@@ -1,5 +1,7 @@
 # FastSim C++ SE(2) Navigation
 
+[![PyPI](https://img.shields.io/pypi/v/fastsim-navigation.svg)](https://pypi.org/project/fastsim-navigation/)
+
 FastSim C++ SE(2) Navigation is a simulator-independent C++17 Hybrid A* navigation library extracted from FastSim. The core library has no dependency on ROS, Nav2, Isaac, USD, or the Python runtime, so it can be embedded directly in robotics applications. Python bindings are available as an optional module.
 
 Features include:
@@ -14,7 +16,11 @@ Features include:
 - C++, Python, and CLI interfaces
 - CSV and PGM map input, CSV and JSON path output, and SVG path rendering
 
-## Python installation
+## Installation
+
+You can install the prebuilt [`fastsim-navigation` package from PyPI](https://pypi.org/project/fastsim-navigation/) or build the C++ library from this repository. Both options provide the same navigation implementation. The PyPI package is recommended for Python users because it includes the command-line tool and all required native runtime libraries. Build from source when embedding the C++ library or developing the project.
+
+### Recommended: PyPI package
 
 The package supports CPython 3.12 on Linux x86-64 with glibc 2.35 or newer. Only prebuilt wheels are published. OMPL, ODE, CCD, and the required Boost runtime libraries are bundled in the wheel, so installation and use do not require CMake, a C++ compiler, Eigen3, OMPL, or pybind11:
 
@@ -30,7 +36,7 @@ import fastsim_navigation as se2
 
 On an unsupported Python version or platform, pip reports that no compatible distribution is available; it does not fall back to CMake or a local source build.
 
-## Building the C++ library from source
+### Alternative: build the C++ library from source
 
 The CMake project is intended for maintainers and applications that embed the C++ library. It is not included in the PyPI wheel and is not part of the installation process for Python users. Building it requires CMake 3.20 or newer, a C++17 compiler, Eigen3 headers, and OMPL 1.5 or newer. Building the Python module also requires pybind11.
 
