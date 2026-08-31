@@ -1,22 +1,22 @@
 # fastsim-navigation
 
-FastSim 的独立 Hybrid A* SE(2) 导航包，提供 Python API 和 `fastsim-se2-plan` 命令行工具。
+FastSim's standalone Hybrid A* SE(2) navigation package, with a Python API and the `fastsim-se2-plan` command-line tool.
 
-## 安装
+## Installation
 
-发行版仅支持：
+The published distribution supports:
 
 - CPython 3.12
 - Linux x86-64
-- glibc 2.35 及以上
+- glibc 2.35 or newer
 
-本包只发布预编译 wheel，不发布源码包。所需的 OMPL、ODE、CCD 和 Boost 运行库都已封装在 wheel 中，用户不需要本地编译环境或系统级导航库。
+Only prebuilt wheels are published; there is no source distribution. OMPL, ODE, CCD, and the required Boost runtime libraries are bundled in the wheel, so users do not need a local build environment or system navigation libraries.
 
 ```bash
 python3.12 -m pip install --only-binary=:all: fastsim-navigation
 ```
 
-如果 Python 版本或平台不匹配，pip 会直接报告无可用发行版，不会在用户机器上尝试编译。
+On an unsupported Python version or platform, pip reports that no compatible distribution is available and does not attempt to compile the package locally.
 
 ## Python API
 
@@ -43,15 +43,15 @@ if result.status == se2.PlannerStatus.SUCCESS:
     print(result.directions_array) # shape: (N,), int8
 ```
 
-主要功能包括：
+Key features include:
 
-- Dubins / Reeds-Shepp 运动学与解析扩展
-- 前进、倒车、方向切换和可选原地旋转
-- 圆形、多边形和多多边形机器人足迹
-- `uint8` 代价地图、未知区域策略与地图膨胀
-- 障碍物启发式缓存、路径平滑、重采样与曲率校验
-- 超时、节点上限、取消、诊断信息和版本透传
-- CSV / PGM 地图输入，CSV / JSON 路径输出，SVG 路径绘图
+- Dubins and Reeds-Shepp kinematics with analytic expansion
+- Forward and reverse motion, direction changes, and optional in-place rotation
+- Circular, polygon, and multipolygon robot footprints
+- `uint8` costmaps, unknown-space policies, and costmap inflation
+- Cached obstacle heuristics, path smoothing, resampling, and curvature validation
+- Timeouts, node limits, cancellation, diagnostics, and revision propagation
+- CSV and PGM map input, CSV and JSON path output, and SVG path rendering
 
 ## CLI
 
@@ -67,6 +67,6 @@ fastsim-se2-plan \
   --svg plan.svg
 ```
 
-`--help` 可查看全部参数。地图代价值中，`0` 为自由区域，`1..252` 为软代价，`253/254` 为障碍物，`255` 为未知区域。
+Run with `--help` to list all options. Costmap values use `0` for free space, `1..252` for soft costs, `253/254` for obstacles, and `255` for unknown space.
 
-第三方组件和许可证信息包含在 wheel 的 `fastsim_navigation/licenses/` 目录中。
+Third-party component and license information is included in the wheel under `fastsim_navigation/licenses/`.

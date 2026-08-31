@@ -1,38 +1,38 @@
 # FastSim C++ SE(2) Navigation
 
-这是从 FastSim 中独立出来的、与仿真器无关的 C++17 Hybrid A* 导航库。核心库不依赖 ROS、Nav2、Isaac、USD 或 Python 运行时，可直接嵌入机器人程序；Python 绑定是可选模块。
+FastSim C++ SE(2) Navigation is a simulator-independent C++17 Hybrid A* navigation library extracted from FastSim. The core library has no dependency on ROS, Nav2, Isaac, USD, or the Python runtime, so it can be embedded directly in robotics applications. Python bindings are available as an optional module.
 
-功能包括：
+Features include:
 
-- Dubins / Reeds-Shepp 运动学和解析扩展
-- 前进、倒车、方向切换以及可选原地旋转
-- 圆形、多边形和多多边形机器人足迹
-- `uint8` 代价地图、未知区域策略和代价地图膨胀
-- 障碍物启发式缓存、路径平滑、重采样和曲率校验
-- 超时、节点上限、线程安全取消和地图/目标/机器人版本透传
-- 完整路径、每点运动方向、状态、消息和性能诊断返回
-- C++、Python、CLI 三种调用方式
-- CSV / PGM 地图输入，CSV / JSON 路径输出，SVG 路径绘图
+- Dubins and Reeds-Shepp kinematics with analytic expansion
+- Forward and reverse motion, direction changes, and optional in-place rotation
+- Circular, polygon, and multipolygon robot footprints
+- `uint8` costmaps, unknown-space policies, and costmap inflation
+- Cached obstacle heuristics, path smoothing, resampling, and curvature validation
+- Timeouts, node limits, thread-safe cancellation, and map/goal/robot revision propagation
+- Complete paths with per-pose directions, status, messages, and performance diagnostics
+- C++, Python, and CLI interfaces
+- CSV and PGM map input, CSV and JSON path output, and SVG path rendering
 
-## Python 安装
+## Python installation
 
-本包仅支持 CPython 3.12、Linux x86-64、glibc 2.35 及以上，并且只发布预编译 wheel。OMPL、ODE、CCD 和所需 Boost 运行库已包含在 wheel 中；安装和运行不需要 CMake、C++ 编译器、Eigen3、OMPL 或 pybind11：
+The package supports CPython 3.12 on Linux x86-64 with glibc 2.35 or newer. Only prebuilt wheels are published. OMPL, ODE, CCD, and the required Boost runtime libraries are bundled in the wheel, so installation and use do not require CMake, a C++ compiler, Eigen3, OMPL, or pybind11:
 
 ```bash
 python3.12 -m pip install --only-binary=:all: fastsim-navigation
 ```
 
-安装后使用：
+After installation:
 
 ```python
 import fastsim_navigation as se2
 ```
 
-不匹配的 Python 或操作系统版本会直接报“无可用发行版”，不会回退到 CMake 或本地源码构建。
+On an unsupported Python version or platform, pip reports that no compatible distribution is available; it does not fall back to CMake or a local source build.
 
-## C++ 源码构建（维护者/库嵌入）
+## Building the C++ library from source
 
-下面的 CMake 工程只用于从仓库开发 C++ 库，不会放入 PyPI wheel，也不是 Python 用户的安装步骤。依赖：CMake 3.20+、C++17 编译器、Eigen3 头文件和 OMPL 1.5+；构建 Python 模块时还需要 pybind11。
+The CMake project is intended for maintainers and applications that embed the C++ library. It is not included in the PyPI wheel and is not part of the installation process for Python users. Building it requires CMake 3.20 or newer, a C++17 compiler, Eigen3 headers, and OMPL 1.5 or newer. Building the Python module also requires pybind11.
 
 ```bash
 cmake -S . -B build \
@@ -43,7 +43,7 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-如果 OMPL 安装在系统搜索路径，可省略 `FASTSIM_OMPL_ROOT`。不需要某些目标时可关闭：
+Omit `FASTSIM_OMPL_ROOT` when OMPL is installed in a system search path. Disable targets that are not needed:
 
 ```bash
 cmake -S . -B build \
@@ -52,16 +52,16 @@ cmake -S . -B build \
   -DFASTSIM_SE2_BUILD_EXAMPLES=OFF
 ```
 
-安装后，下游 CMake 工程可使用：
+After installation, downstream CMake projects can use:
 
 ```cmake
 find_package(fastsim_se2_planner CONFIG REQUIRED)
 target_link_libraries(my_robot PRIVATE fastsim::fastsim_se2_planner)
 ```
 
-## C++ 接口
+## C++ API
 
-统一入口头文件是 `fastsim/se2/planner.hpp`：
+The umbrella header is `fastsim/se2/planner.hpp`:
 
 ```cpp
 #include <fastsim/se2/planner.hpp>
@@ -97,7 +97,7 @@ if (result.status == PlannerStatus::SUCCESS) {
 }
 ```
 
-多边形和多多边形足迹：
+Polygon and multipolygon footprints:
 
 ```cpp
 request.footprint = PolygonFootprint{{
@@ -106,25 +106,25 @@ request.footprint = PolygonFootprint{{
 request.footprint = MultiPolygonFootprint{{front_polygon, rear_polygon}};
 ```
 
-公开接口按职责分布在 `include/fastsim/se2/`：
+Public interfaces are organized by responsibility under `include/fastsim/se2/`:
 
-| 接口 | 用途 |
+| Interface | Purpose |
 |---|---|
-| `Costmap` | 数组代价地图、世界/栅格坐标转换 |
-| `PlanRequest` / `PlannerConfig` | 起终点、足迹、版本和全部规划参数 |
-| `HybridAStar::plan` | 规划和取消 |
-| `PlannerResult` | 状态、路径、方向、诊断和版本 |
-| `CollisionChecker` | 单姿态/整条路径碰撞检查 |
-| `inflateCostmap` | 代价地图膨胀 |
-| `KinematicStateSpace` | Dubins / Reeds-Shepp 距离与插值 |
-| `PathSmoother` | 平滑、重采样、最小转弯半径检查 |
-| `loadCostmapCsv/Pgm` | 文件地图输入 |
-| `savePathCsv/saveResultJson` | 路径和完整结果输出 |
-| `renderPlanSvg/savePlanSvg` | 内存字符串或文件绘图 |
+| `Costmap` | Array-backed costmaps and world/grid coordinate conversion |
+| `PlanRequest` / `PlannerConfig` | Start and goal poses, footprint, revisions, and all planner parameters |
+| `HybridAStar::plan` | Planning and cancellation |
+| `PlannerResult` | Status, path, directions, diagnostics, and revisions |
+| `CollisionChecker` | Collision checks for a single pose or a complete path |
+| `inflateCostmap` | Costmap inflation |
+| `KinematicStateSpace` | Dubins/Reeds-Shepp distance and interpolation |
+| `PathSmoother` | Smoothing, resampling, and minimum-turning-radius validation |
+| `loadCostmapCsv/Pgm` | File-based map input |
+| `savePathCsv/saveResultJson` | Path and complete-result output |
+| `renderPlanSvg/savePlanSvg` | Rendering to an in-memory string or an SVG file |
 
-栅格代价值约定：`0` 是自由区域，`1..252` 是软代价，`253/254` 是障碍物，`255` 是未知区域。地图数组为行优先，第一行是 `y=0`。PGM 按常规图像顶行优先读取，并自动翻转为世界坐标的 `y=0` 行；像素值按最大灰度缩放到 `0..255`，不做黑白反转。
+Costmap values use the following convention: `0` is free space, `1..252` are soft costs, `253/254` are obstacles, and `255` is unknown space. Map arrays are row-major, with the first row representing `y=0`. PGM files are read in the usual image order with the top row first, then flipped so the first stored row represents world-coordinate `y=0`. Pixel values are scaled to `0..255` using the PGM maximum value without inverting black and white.
 
-## CLI：文件输入、路径返回和画图
+## CLI: map input, path output, and rendering
 
 ```bash
 ./build/fastsim-se2-plan \
@@ -138,11 +138,11 @@ request.footprint = MultiPolygonFootprint{{front_polygon, rear_polygon}};
   --svg plan.svg
 ```
 
-使用 `--polygon footprint.csv` 替换圆形足迹；重复传入该参数即可创建多多边形足迹。`--help` 列出全部 CLI 参数。即使规划失败，JSON 和 SVG 仍会输出，便于检查状态、起终点和地图。
+Use `--polygon footprint.csv` instead of a circular footprint. Pass the option more than once to create a multipolygon footprint. Run with `--help` to list all CLI options. JSON and SVG output is still produced when planning fails, making it possible to inspect the status, start and goal poses, and map.
 
-## Python 接口
+## Python API
 
-通过 pip 安装后，可以直接调用与 C++ 对应的绑定：
+The pip package exposes bindings corresponding to the C++ API:
 
 ```python
 import numpy as np
@@ -165,9 +165,9 @@ se2.save_result_json(result, "result.json")
 se2.save_plan_svg(costmap, request, result, "plan.svg")
 ```
 
-Python 还提供 `cells_array`、CSV/PGM 读取、碰撞检查、膨胀、运动学插值、平滑、取消、状态名称和 SVG 字符串返回接口。
+The Python API also provides `cells_array`, CSV/PGM loading, collision checking, inflation, kinematic interpolation, smoothing, cancellation, status names, and SVG string rendering.
 
-## 验证和示例
+## Tests and example
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -175,4 +175,4 @@ ctest --test-dir build --output-on-failure
 PYTHONPATH=build python -c "import _se2_planner; print(_se2_planner.__doc__)"
 ```
 
-示例会在当前目录生成 `example_path.csv`、`example_result.json` 和 `example_plan.svg`。第三方依赖与设计参考见 `THIRD_PARTY_NOTICES.md`。
+The example writes `example_path.csv`, `example_result.json`, and `example_plan.svg` to the current directory. See `THIRD_PARTY_NOTICES.md` for third-party dependencies and design references.
