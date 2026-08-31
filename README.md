@@ -22,7 +22,7 @@ You can install the prebuilt [`fastsim-navigation` package from PyPI](https://py
 
 ### Recommended: PyPI package
 
-The package supports CPython 3.12 on Linux x86-64 with glibc 2.35 or newer. Only prebuilt wheels are published. OMPL, ODE, CCD, and the required Boost runtime libraries are bundled in the wheel, so installation and use do not require CMake, a C++ compiler, Eigen3, OMPL, or pybind11:
+The package supports CPython 3.12 on Linux x86-64 with glibc 2.35 or newer. Only prebuilt wheels are published. OMPL and the required Boost runtime libraries are bundled in the wheel, so installation and use do not require CMake, a C++ compiler, Eigen3, OMPL, or pybind11:
 
 ```bash
 python3.12 -m pip install --only-binary=:all: fastsim-navigation
@@ -38,7 +38,7 @@ On an unsupported Python version or platform, pip reports that no compatible dis
 
 ### Alternative: build the C++ library from source
 
-The CMake project is intended for maintainers and applications that embed the C++ library. It is not included in the PyPI wheel and is not part of the installation process for Python users. Building it requires CMake 3.20 or newer, a C++17 compiler, Eigen3 headers, and OMPL 1.5 or newer. Building the Python module also requires pybind11.
+The CMake project is intended for maintainers and applications that embed the C++ library. It is not included in the PyPI wheel and is not part of the installation process for Python users. Building it requires CMake 3.20 or newer, a C++17 compiler, Eigen3 headers, and OMPL 1.7. Building the Python module also requires pybind11.
 
 ```bash
 cmake -S . -B build \

@@ -1,11 +1,23 @@
 @PACKAGE_INIT@
 
 set(FASTSIM_OMPL_ROOT "" CACHE PATH "Optional OMPL prefix")
-find_path(OMPL_INCLUDE_DIR ompl/base/spaces/DubinsStateSpace.h
-  HINTS ${FASTSIM_OMPL_ROOT}/usr/include/ompl-1.5
-  PATH_SUFFIXES ompl-1.5)
-find_library(OMPL_LIBRARY ompl
-  HINTS ${FASTSIM_OMPL_ROOT}/usr/lib/x86_64-linux-gnu)
+if(FASTSIM_OMPL_ROOT)
+  find_path(OMPL_INCLUDE_DIR ompl/base/spaces/DubinsStateSpace.h
+    PATHS
+      ${FASTSIM_OMPL_ROOT}/include
+      ${FASTSIM_OMPL_ROOT}/usr/include
+    PATH_SUFFIXES ompl-1.7
+    NO_DEFAULT_PATH)
+  find_library(OMPL_LIBRARY ompl
+    PATHS
+      ${FASTSIM_OMPL_ROOT}/lib
+      ${FASTSIM_OMPL_ROOT}/usr/lib/x86_64-linux-gnu
+    NO_DEFAULT_PATH)
+else()
+  find_path(OMPL_INCLUDE_DIR ompl/base/spaces/DubinsStateSpace.h
+    PATH_SUFFIXES ompl-1.7)
+  find_library(OMPL_LIBRARY ompl)
+endif()
 if(NOT OMPL_INCLUDE_DIR OR NOT OMPL_LIBRARY)
   set(fastsim_se2_planner_FOUND FALSE)
   set(fastsim_se2_planner_NOT_FOUND_MESSAGE

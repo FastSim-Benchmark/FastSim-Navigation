@@ -2,4 +2,4 @@
 
 from ._se2_planner import *
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"

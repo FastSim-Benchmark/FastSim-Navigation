@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(fastsim_se2_planner VERSION 0.1.3 LANGUAGES CXX)
+project(fastsim_se2_planner VERSION 0.1.4 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -36,10 +36,23 @@ elseif(FASTSIM_SE2_ENABLE_ASAN OR FASTSIM_SE2_ENABLE_UBSAN)
   message(FATAL_ERROR "FASTSIM SE(2) sanitizer options require GCC or Clang")
 endif()
 
-find_path(OMPL_INCLUDE_DIR ompl/base/spaces/DubinsStateSpace.h
-  HINTS ${FASTSIM_OMPL_ROOT}/usr/include/ompl-1.5
-  PATH_SUFFIXES ompl-1.5)
-find_library(OMPL_LIBRARY ompl HINTS ${FASTSIM_OMPL_ROOT}/usr/lib/x86_64-linux-gnu)
+if(FASTSIM_OMPL_ROOT)
+  find_path(OMPL_INCLUDE_DIR ompl/base/spaces/DubinsStateSpace.h
+    PATHS
+      ${FASTSIM_OMPL_ROOT}/include
+      ${FASTSIM_OMPL_ROOT}/usr/include
+    PATH_SUFFIXES ompl-1.7
+    NO_DEFAULT_PATH)
+  find_library(OMPL_LIBRARY ompl
+    PATHS
+      ${FASTSIM_OMPL_ROOT}/lib
+      ${FASTSIM_OMPL_ROOT}/usr/lib/x86_64-linux-gnu
+    NO_DEFAULT_PATH)
+else()
+  find_path(OMPL_INCLUDE_DIR ompl/base/spaces/DubinsStateSpace.h
+    PATH_SUFFIXES ompl-1.7)
+  find_library(OMPL_LIBRARY ompl)
+endif()
 find_path(EIGEN3_INCLUDE_DIR Eigen/Core PATH_SUFFIXES eigen3 REQUIRED)
 if(NOT OMPL_INCLUDE_DIR OR NOT OMPL_LIBRARY)
   message(FATAL_ERROR "Native OMPL is required; set FASTSIM_OMPL_ROOT to its prefix")
@@ -84,6 +97,7 @@ get_filename_component(FASTSIM_OMPL_LIBRARY_DIR "${OMPL_LIBRARY}" DIRECTORY)
 function(fastsim_configure_runtime target)
   set_target_properties(${target} PROPERTIES
     BUILD_RPATH "${FASTSIM_OMPL_LIBRARY_DIR}"
+    INSTALL_REMOVE_ENVIRONMENT_RPATH ON
     INSTALL_RPATH_USE_LINK_PATH ON
   )
   if(UNIX AND NOT APPLE)
@@ -154,6 +168,7 @@ install(FILES
 )
 
 if(FASTSIM_SE2_BUILD_PYTHON)
+  set(PYBIND11_FINDPYTHON ON)
   find_package(pybind11 CONFIG REQUIRED)
   pybind11_add_module(_se2_planner bindings/python_module.cpp)
   target_link_libraries(_se2_planner PRIVATE fastsim_se2_planner)
@@ -173,8 +188,6 @@ if(FASTSIM_SE2_BUILD_PYTHON)
   install(FILES
     THIRD_PARTY_NOTICES.md
     licenses/OMPL.txt
-    licenses/ODE.txt
-    licenses/libccd.txt
     licenses/Boost.txt
     DESTINATION fastsim_navigation/licenses
     COMPONENT python

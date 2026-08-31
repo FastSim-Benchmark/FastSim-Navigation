@@ -24,23 +24,16 @@ No copied or modified Nav2 upstream files are present in this implementation.
 - Project: Open Motion Planning Library
 - Website: <https://ompl.kavrakilab.org/>
 - Intended use: native Dubins and Reeds-Shepp state spaces only.
-- Version: 1.5.2 (Ubuntu Jammy package `1.5.2+ds1-1`).
-- Linkage: dynamically linked; wheel bundles `libompl.so.16` plus its ODE/CCD
-  runtime dependencies under `fastsim/.libs` with relative RPATH.
+- Version: 1.7.0 (official source tag `1.7.0`).
+- Linkage: dynamically linked; the wheel bundles `libompl.so.18` and its
+  required Boost runtime libraries under `fastsim_navigation.libs` with a
+  relative RPATH.
 - License: BSD-3-Clause. The redistributed binary notice is included at
   `fastsim_navigation/licenses/OMPL.txt` in the wheel.
 
-## Open Dynamics Engine / libccd
-
-- Purpose: transitive runtime dependencies of the Ubuntu OMPL binary.
-- Versions: ODE 0.16.2, libccd 2.1.
-- Redistributed binary copyright/license notices are bundled at
-  `fastsim_navigation/licenses/ODE.txt` and
-  `fastsim_navigation/licenses/libccd.txt`.
-
 ## Boost C++ Libraries
 
-- Version: 1.74.0.
+- Version: 1.74.0 (Ubuntu Jammy package `1.74.0-14ubuntu3`).
 - Purpose: OMPL runtime `serialization` and `filesystem` dependencies.
 - License: Boost Software License 1.0. The license notice is bundled at
   `fastsim_navigation/licenses/Boost.txt`.

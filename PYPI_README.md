@@ -12,7 +12,7 @@ The published distribution supports:
 - Linux x86-64
 - glibc 2.35 or newer
 
-Only prebuilt wheels are published; there is no source distribution. OMPL, ODE, CCD, and the required Boost runtime libraries are bundled in the wheel, so users do not need a local build environment or system navigation libraries.
+Only prebuilt wheels are published; there is no source distribution. OMPL and the required Boost runtime libraries are bundled in the wheel, so users do not need a local build environment or system navigation libraries.
 
 ```bash
 python3.12 -m pip install --only-binary=:all: fastsim-navigation
