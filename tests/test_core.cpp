@@ -19,6 +19,7 @@
 #include "fastsim/se2/pose2d.hpp"
 #include "fastsim/se2/motion_primitives.hpp"
 #include "fastsim/se2/kinematic_heuristic.hpp"
+#include "fastsim/se2/obstacle_heuristic.hpp"
 #include "fastsim/se2/hybrid_astar.hpp"
 #include "fastsim/se2/plan_request.hpp"
 #include "fastsim/se2/io.hpp"
@@ -59,6 +60,10 @@ int main() {
 
   PlannerConfig config;
   assert(config.validate().empty());
+  assert(config.allow_in_place_rotation);
+  assert(!config.allow_reverse);
+  assert(config.max_expanded_nodes==20000000);
+  assert(config.max_planning_time_seconds==20.0);
   config.angle_bins = 7;
   config.collision_check_step = -1.0;
   assert(config.validate().size() == 2);
@@ -66,7 +71,7 @@ int main() {
   rotation_config.allow_in_place_rotation = true;
   rotation_config.minimum_turning_radius =
       std::numeric_limits<double>::quiet_NaN();
-  assert(rotation_config.validate().empty());
+  assert(!rotation_config.validate().empty());
 
   assert(validateFootprint(CircleFootprint{0.4}).empty());
   assert(!validateFootprint(CircleFootprint{0.0}).empty());
@@ -79,6 +84,13 @@ int main() {
   }};
   assert(validateFootprint(multi).empty());
   assert(!validateFootprint(MultiPolygonFootprint{}).empty());
+
+  ObstacleHeuristic interrupted_field(map,{0,0},false,2.0,[] { return true; });
+  assert(!interrupted_field.complete());
+  rejected=false;
+  try { (void)interrupted_field.distance(0,0); }
+  catch(const std::logic_error&) { rejected=true; }
+  assert(rejected);
 
   constexpr double kPi = 3.14159265358979323846;
   assert(std::abs(normalizeYaw(kPi) + kPi) < 1e-12);
@@ -120,6 +132,7 @@ int main() {
   YawBinFootprintTemplates multi_templates(multi, 8);
   assert(std::get<MultiPolygonFootprint>(multi_templates.at(2)).polygons.size()==2);
   PlannerConfig primitive_config;
+  primitive_config.allow_in_place_rotation=false;
   primitive_config.allow_reverse=false;
   primitive_config.collision_check_step=0.05;
   MotionPrimitiveTable forward_table(0.1,primitive_config);
@@ -132,6 +145,7 @@ int main() {
   assert(generated[3].direction==Direction::REVERSE);
   assert(generated[3].samples.back().x<0.0);
   rotation_config.minimum_turning_radius = 0.4;
+  rotation_config.allow_reverse = true;
   rotation_config.collision_check_step = 0.05;
   MotionPrimitiveTable rotation_table(0.1, rotation_config);
   const auto rotation_primitives = rotation_table.generate({0,0,0});
@@ -153,6 +167,7 @@ int main() {
   assert(cusp_path.size()>2);
   assert(PathSmoother::respectsTurningRadius(cusp_path,0.5));
 
+#ifdef FASTSIM_SE2_HAS_CUDA
   std::vector<std::uint8_t> open_cells(20 * 20, 0);
   HybridAStar rotation_planner(
       Costmap(20, 20, 0.1, 0.0, 0.0, std::move(open_cells)));
@@ -160,6 +175,7 @@ int main() {
   rotation_request.start = {1.0, 1.0, 0.0};
   rotation_request.goal = {1.0, 1.0, kPi};
   rotation_request.footprint = CircleFootprint{0.05};
+  rotation_config.minimum_turning_radius = 2.0;  // chamber requires in-place rotation
   rotation_config.angle_bins = 72;
   rotation_config.position_tolerance = 0.01;
   rotation_config.yaw_tolerance = 0.05;
@@ -177,6 +193,12 @@ int main() {
   const auto cancelled_result = rotation_planner.plan(
       rotation_request, rotation_config, &cancelled);
   assert(cancelled_result.status == PlannerStatus::CANCELLED);
+#else
+  rejected = false;
+  try { HybridAStar unavailable(collision_map); }
+  catch (const std::runtime_error&) { rejected = true; }
+  assert(rejected);
+#endif
 
   const auto temporary = std::filesystem::temp_directory_path() /
                          "fastsim_se2_planner_io_test";

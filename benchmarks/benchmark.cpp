@@ -96,7 +96,7 @@ int main(int argc,char** argv) {
   const int warmups=argc>2?std::stoi(argv[2]):5;
   if(runs<=0||warmups<0) return 1;
   std::cout<<"{\"runs\":"<<runs<<",\"warmups\":"<<warmups
-           <<",\"seed\":0,\"yaw_bins\":72,\"cases\":[";
+           <<",\"seed\":7,\"backend\":\"cuda_seeds\",\"cases\":[";
   bool first_case=true;
   for(std::size_t size:{200U,400U,800U}) {
     for(bool sparse:{false,true}) {
@@ -104,14 +104,10 @@ int main(int argc,char** argv) {
         for(bool reverse:{false,true}) {
           Costmap map(size,size,0.05,0.0,0.0,makeCells(size,sparse));
           HybridAStar planner(map); PlannerConfig config;
-          config.angle_bins=72;
           config.allow_reverse=reverse;
           config.position_tolerance=0.1; config.yaw_tolerance=0.1;
-          config.analytic_expansion_ratio=1.0;
-          config.analytic_expansion_max_length=100.0;
           config.collision_check_step=0.025;
           config.path_output_spacing=0.05;
-          config.smooth_path=false;
           config.max_planning_time_seconds=10.0;
           PlanRequest request; request.start={0.5,0.5,0.7853981633974483};
           request.goal={size*0.05-0.5,size*0.05-0.5,0.7853981633974483};
@@ -149,8 +145,8 @@ int main(int argc,char** argv) {
           std::cout<<"{\"size\":"<<size<<",\"density\":\""
                    <<(sparse?"sparse_7pct":"empty")<<"\",\"footprint\":\""
                    <<(polygon?"polygon":"circle")<<"\",\"motion_model\":\""
-                   <<(reverse?"reeds_shepp":"dubins")<<"\",\"warm\":";
-          emitSamples(warm); std::cout<<",\"cold\":"; emitSamples(cold);
+                   <<(reverse?"forward_and_reverse_seeds":"forward_seeds")<<"\",\"warm\":";
+          emitSamples(warm); std::cout<<",\"changed_revision\":"; emitSamples(cold);
           std::cout<<'}';
         }
       }

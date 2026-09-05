@@ -11,15 +11,16 @@ option(FASTSIM_SE2_BUILD_CLI "Build command-line planner" ON)
 option(FASTSIM_SE2_BUILD_EXAMPLES "Build standalone examples" ON)
 option(FASTSIM_SE2_ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(FASTSIM_SE2_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
+option(FASTSIM_SE2_BUILD_CUDA "Build CUDA navigation (OFF builds non-planning utilities only)" ON)
 set(FASTSIM_OMPL_ROOT "" CACHE PATH "Optional user-space OMPL prefix")
 
 if(MSVC)
-  add_compile_options(/W4)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4>")
   if(FASTSIM_SE2_ENABLE_ASAN OR FASTSIM_SE2_ENABLE_UBSAN)
     message(FATAL_ERROR "FASTSIM SE(2) sanitizer options require GCC or Clang")
   endif()
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  add_compile_options(-Wall -Wextra -Wpedantic)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>")
   set(FASTSIM_SE2_SANITIZERS "")
   if(FASTSIM_SE2_ENABLE_ASAN)
     list(APPEND FASTSIM_SE2_SANITIZERS address)
@@ -29,7 +30,7 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
   if(FASTSIM_SE2_SANITIZERS)
     list(JOIN FASTSIM_SE2_SANITIZERS "," FASTSIM_SE2_SANITIZER_LIST)
-    add_compile_options(-fsanitize=${FASTSIM_SE2_SANITIZER_LIST} -fno-omit-frame-pointer)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fsanitize=${FASTSIM_SE2_SANITIZER_LIST};-fno-omit-frame-pointer>")
     add_link_options(-fsanitize=${FASTSIM_SE2_SANITIZER_LIST})
   endif()
 elseif(FASTSIM_SE2_ENABLE_ASAN OR FASTSIM_SE2_ENABLE_UBSAN)
@@ -70,7 +71,7 @@ add_library(fastsim_se2_planner
   src/collision_checker.cpp
   src/footprint.cpp
   src/io.cpp
-  src/hybrid_astar.cpp
+  src/planner.cpp
   src/kinematic_heuristic.cpp
   src/motion_primitives.cpp
   src/obstacle_heuristic.cpp
@@ -104,6 +105,31 @@ function(fastsim_configure_runtime target)
     target_link_options(${target} PRIVATE "-Wl,--disable-new-dtags")
   endif()
 endfunction()
+
+if(FASTSIM_SE2_BUILD_CUDA)
+  # Select portable kernels before compiler detection, then extend native
+  # coverage for Blackwell when the compiler supports it. Keep PTX for JIT.
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(FASTSIM_CUDA_DEFAULT_ARCHITECTURES TRUE)
+    set(CMAKE_CUDA_ARCHITECTURES "75-real;80-real;86-real;89-real;90-real;75-virtual")
+  endif()
+  enable_language(CUDA)
+  find_package(CUDAToolkit 12 REQUIRED)
+  if(FASTSIM_CUDA_DEFAULT_ARCHITECTURES AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8)
+    list(APPEND CMAKE_CUDA_ARCHITECTURES 100-real 120-real)
+  endif()
+  target_sources(fastsim_se2_planner PRIVATE src/cuda_seed_planner.cpp src/cuda_systematic_search.cpp src/cuda_seed_device.cu)
+  target_compile_definitions(fastsim_se2_planner PUBLIC FASTSIM_SE2_HAS_CUDA=1)
+  target_link_libraries(fastsim_se2_planner PUBLIC CUDA::cudart)
+  set_target_properties(fastsim_se2_planner PROPERTIES
+    CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
+    CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+  # Both public targets use one implementation, with no dependency cycle.
+  add_library(fastsim_se2_cuda INTERFACE)
+  add_library(fastsim::se2_cuda ALIAS fastsim_se2_cuda)
+  target_link_libraries(fastsim_se2_cuda INTERFACE fastsim_se2_planner)
+  install(TARGETS fastsim_se2_cuda EXPORT fastsim_se2_plannerTargets)
+endif()
 
 if(FASTSIM_SE2_BUILD_CLI)
   add_executable(fastsim-se2-plan tools/plan_cli.cpp)
@@ -192,6 +218,17 @@ if(FASTSIM_SE2_BUILD_PYTHON)
     DESTINATION fastsim_navigation/licenses
     COMPONENT python
   )
+  if(FASTSIM_SE2_BUILD_CUDA)
+    pybind11_add_module(_se2_cuda bindings/cuda_module.cpp)
+    target_link_libraries(_se2_cuda PRIVATE fastsim_se2_cuda)
+    fastsim_configure_runtime(_se2_cuda)
+    set_target_properties(_se2_cuda PROPERTIES INSTALL_RPATH "$ORIGIN/.libs")
+    if(SKBUILD)
+      install(TARGETS _se2_cuda LIBRARY DESTINATION fastsim_navigation COMPONENT python)
+    else()
+      install(TARGETS _se2_cuda LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    endif()
+  endif()
 endif()
 
 if(FASTSIM_SE2_BUILD_TESTS)
@@ -200,4 +237,29 @@ if(FASTSIM_SE2_BUILD_TESTS)
   target_link_libraries(se2_planner_tests PRIVATE fastsim_se2_planner)
   fastsim_configure_runtime(se2_planner_tests)
   add_test(NAME se2_planner_core COMMAND se2_planner_tests)
+  if(FASTSIM_SE2_BUILD_CUDA)
+    add_executable(se2_cuda_tests tests/test_cuda.cpp)
+    target_include_directories(se2_cuda_tests PRIVATE src)
+    target_link_libraries(se2_cuda_tests PRIVATE fastsim_se2_cuda)
+    fastsim_configure_runtime(se2_cuda_tests)
+    add_test(NAME se2_planner_cuda COMMAND se2_cuda_tests)
+    set_tests_properties(se2_planner_cuda PROPERTIES TIMEOUT 120)
+    add_executable(se2_cuda_search_tests tests/test_cuda_search.cpp)
+    target_link_libraries(se2_cuda_search_tests PRIVATE fastsim_se2_cuda)
+    fastsim_configure_runtime(se2_cuda_search_tests)
+    add_test(NAME se2_planner_cuda_search COMMAND se2_cuda_search_tests)
+    set_tests_properties(se2_planner_cuda_search PROPERTIES TIMEOUT 60)
+    if(FASTSIM_SE2_BUILD_PYTHON)
+      add_test(NAME se2_planner_cuda_python
+        COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cuda_python.py
+          --build-dir $<TARGET_FILE_DIR:_se2_cuda>)
+      set_tests_properties(se2_planner_cuda_python PROPERTIES TIMEOUT 60)
+      if(TARGET fastsim-se2-plan)
+        add_test(NAME se2_planner_cli
+          COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cli.py
+            --cli $<TARGET_FILE:fastsim-se2-plan>)
+        set_tests_properties(se2_planner_cli PROPERTIES TIMEOUT 60)
+      endif()
+    endif()
+  endif()
 endif()

@@ -8,8 +8,10 @@ namespace fastsim::se2 {
 
 struct PlannerConfig {
   double minimum_turning_radius{0.4};
-  bool allow_in_place_rotation{false};
-  bool allow_reverse{true};
+  bool allow_in_place_rotation{true};
+  bool allow_reverse{false};
+  // Search/smoothing utility parameters remain source-compatible. See
+  // docs/cuda-seeds.md for their scope in the seed planner.
   std::uint32_t angle_bins{72};
   double position_tolerance{0.1};
   double yaw_tolerance{0.1};
@@ -21,8 +23,9 @@ struct PlannerConfig {
   double direction_switch_penalty{2.0};
   double steering_change_penalty{0.05};
   double retrospective_penalty{0.0};
-  std::uint64_t max_expanded_nodes{1000000};
-  double max_planning_time_seconds{5.0};
+  // Capacity/deadline ceilings; return immediately after a validated solution.
+  std::uint64_t max_expanded_nodes{20000000};
+  double max_planning_time_seconds{20.0};
   std::uint32_t terminal_check_interval{256};
   bool allow_unknown{false};
   bool cache_obstacle_heuristic{true};

@@ -2,47 +2,52 @@
 
 [![PyPI](https://img.shields.io/pypi/v/fastsim-navigation.svg)](https://pypi.org/project/fastsim-navigation/)
 
-FastSim C++ SE(2) Navigation is a simulator-independent C++17 Hybrid A* navigation library extracted from FastSim. The core library has no dependency on ROS, Nav2, Isaac, USD, or the Python runtime, so it can be embedded directly in robotics applications. Python bindings are available as an optional module.
+FastSim C++ SE(2) Navigation is a simulator-independent C++17/CUDA batched-seed navigation library. The core library has no dependency on ROS, Nav2, Isaac, USD, or the Python runtime, so it can be embedded directly in robotics applications. Python bindings are available as an optional module.
 
 Features include:
 
-- Dubins and Reeds-Shepp kinematics with analytic expansion
-- Forward and reverse motion, direction changes, and optional in-place rotation
+- GPU-parallel trajectory rollout and full-footprint collision checking
+- Continuous Dubins curves and deterministic route seeds
+- Batched systematic SE(2) expansion after seed failure, with first-feasible return
+- Forward motion by default; in-place rotation allowed but penalized, reverse opt-in
 - Circular, polygon, and multipolygon robot footprints
 - `uint8` costmaps, unknown-space policies, and costmap inflation
-- Cached obstacle heuristics, path smoothing, resampling, and curvature validation
-- Timeouts, node limits, thread-safe cancellation, and map/goal/robot revision propagation
+- Resident costmaps, reusable CUDA Graphs, and independent CPU path validation
+- Standalone kinematics, heuristics, smoothing, and resampling utilities
+- A 20-second default deadline, bounded work, cancellation, and map/goal/robot revisions
 - Complete paths with per-pose directions, status, messages, and performance diagnostics
 - C++, Python, and CLI interfaces
 - CSV and PGM map input, CSV and JSON path output, and SVG path rendering
+- Existing C++/Python/CLI interfaces, including the historical `HybridAStar` name;
+  see [CUDA planning and GPU setup](docs/cuda-seeds.md)
 
 ## Installation
 
-You can install the prebuilt [`fastsim-navigation` package from PyPI](https://pypi.org/project/fastsim-navigation/) or build the C++ library from this repository. Both options provide the same navigation implementation. The PyPI package is recommended for Python users because it includes the command-line tool and all required native runtime libraries. Build from source when embedding the C++ library or developing the project.
+Navigation now requires an NVIDIA GPU with compute capability 7.5 or newer,
+a compatible NVIDIA driver, and CUDA runtime libraries. The old CPU Hybrid A*
+search has been removed. Existing `HybridAStar`, `PlannerConfig`, request/result,
+Python array constructors, and CLI calls now execute the CUDA seed engine.
 
-### Recommended: PyPI package
+Default limits are 20 seconds, 20 million evaluated poses and one million search
+records. The planner returns immediately after the first fully validated route;
+these limits never require it to wait or continue improving a successful path.
+Search storage grows on demand and GPU batch buffers are reused.
 
-The package supports CPython 3.12 on Linux x86-64 with glibc 2.35 or newer. Only prebuilt wheels are published. OMPL and the required Boost runtime libraries are bundled in the wheel, so installation and use do not require CMake, a C++ compiler, Eigen3, OMPL, or pybind11:
+Use a source build for this development change. Previously published CPU wheels
+and already installed packages are not changed by editing this repository.
+Python packaging currently targets CPython 3.12, Linux x86-64; other Python
+versions and platforms are not validated or advertised as binary-compatible.
+See [environment and GPU compatibility](docs/cuda-seeds.md#environment-compatibility)
+for driver, architecture, wheel, and no-GPU behavior.
 
-```bash
-python3.12 -m pip install --only-binary=:all: fastsim-navigation
-```
+### Build the C++ library from source
 
-After installation:
-
-```python
-import fastsim_navigation as se2
-```
-
-On an unsupported Python version or platform, pip reports that no compatible distribution is available; it does not fall back to CMake or a local source build.
-
-### Alternative: build the C++ library from source
-
-The CMake project is intended for maintainers and applications that embed the C++ library. It is not included in the PyPI wheel and is not part of the installation process for Python users. Building it requires CMake 3.20 or newer, a C++17 compiler, Eigen3 headers, and OMPL 1.7. Building the Python module also requires pybind11.
+The CMake project is intended for maintainers and applications that embed the C++ library. It is not included in the PyPI wheel and is not part of the installation process for Python users. Building it requires CMake 3.20 or newer, a C++17 compiler, Eigen3 headers, OMPL 1.7, and CUDA Toolkit 12 or newer. Building the Python module also requires pybind11.
 
 ```bash
 cmake -S . -B build \
   -DCMAKE_BUILD_TYPE=Release \
+  -DFASTSIM_SE2_BUILD_CUDA=ON \
   -DFASTSIM_OMPL_ROOT=/path/to/ompl/prefix \
   -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
 cmake --build build -j
@@ -87,10 +92,11 @@ request.robot_revision = 30;
 
 PlannerConfig config;
 config.minimum_turning_radius = 0.40;
-config.allow_reverse = true;
+config.allow_reverse = false;
+config.allow_in_place_rotation = true;  // allowed, with a preference for moving turns
 config.max_planning_time_seconds = 2.0;
 
-HybridAStar planner(map);                  // reuse to retain heuristic cache
+HybridAStar planner(map);                  // reuse resident map and CUDA workspace
 CancellationToken token;
 PlannerResult result = planner.plan(request, config, &token);
 
@@ -128,7 +134,7 @@ Public interfaces are organized by responsibility under `include/fastsim/se2/`:
 | `savePathCsv/saveResultJson` | Path and complete-result output |
 | `renderPlanSvg/savePlanSvg` | Rendering to an in-memory string or an SVG file |
 
-Costmap values use the following convention: `0` is free space, `1..252` are soft costs, `253/254` are obstacles, and `255` is unknown space. Map arrays are row-major, with the first row representing `y=0`. PGM files are read in the usual image order with the top row first, then flipped so the first stored row represents world-coordinate `y=0`. Pixel values are scaled to `0..255` using the PGM maximum value without inverting black and white.
+Costmap values use the following convention: `0` is free space, `1..252` are soft costs, `253` is also a soft cost, `254` is lethal, and `255` is unknown space. Map arrays are row-major, with the first row representing `y=0`. PGM files are read in the usual image order with the top row first, then flipped so the first stored row represents world-coordinate `y=0`. Pixel values are scaled to `0..255` using the PGM maximum value without inverting black and white.
 
 ## CLI: map input, path output, and rendering
 
@@ -174,6 +180,15 @@ se2.save_plan_svg(costmap, request, result, "plan.svg")
 The Python API also provides `cells_array`, CSV/PGM loading, collision checking, inflation, kinematic interpolation, smoothing, cancellation, status names, and SVG string rendering.
 
 ## Tests and example
+
+CUDA is enabled by default. `HybridAStar` keeps the established public name and
+calls the same engine as the advanced `CudaSeedPlanner` API. See [the CUDA guide](docs/cuda-seeds.md)
+for preserved configuration fields, device selection, independent tests, and
+benchmarks. `FASTSIM_SE2_BUILD_CUDA=OFF` builds non-planning utilities; constructing
+a planner in that build raises an explicit error. There is no CPU planning fallback.
+
+See the [synthetic success-rate evaluation](docs/cuda-success-rate.md) for 180
+known-feasible tasks, seed-only comparisons, and the limits of the measured rates.
 
 ```bash
 ctest --test-dir build --output-on-failure

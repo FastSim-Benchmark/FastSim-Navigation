@@ -1,0 +1,283 @@
+#include "cuda_systematic_search.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <queue>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
+
+#include "fastsim/se2/obstacle_heuristic.hpp"
+#include "cuda_trajectory.hpp"
+
+namespace fastsim::se2::cuda_detail {
+namespace {
+using Clock=std::chrono::steady_clock;
+constexpr double kPi=3.14159265358979323846;
+constexpr auto absent=std::numeric_limits<std::uint32_t>::max();
+constexpr auto no_key=std::numeric_limits<std::uint64_t>::max();
+constexpr int stride=3;
+
+double distance(Pose2D a,Pose2D b) { return std::hypot(a.x-b.x,a.y-b.y); }
+int direction(const Segment& s) { return s.rotation!=0.0?0:(s.length<0.0?-1:1); }
+int steering(const Segment& s) {
+  const double value=s.rotation!=0.0?s.rotation:s.curvature;
+  return value==0.0?0:(value<0.0?-1:1);
+}
+
+bool containsOrigin(const PolygonFootprint& polygon) {
+  bool inside=false;
+  auto b=polygon.points.back();
+  for(const auto a:polygon.points) {
+    const double cross=a.x*b.y-a.y*b.x;
+    if(std::abs(cross)<=1e-12 && std::min(a.x,b.x)<=0.0 && std::max(a.x,b.x)>=0.0 &&
+       std::min(a.y,b.y)<=0.0 && std::max(a.y,b.y)>=0.0) return true;
+    if((a.y>0.0)!=(b.y>0.0) && 0.0<(b.x-a.x)*(-a.y)/(b.y-a.y)+a.x) inside=!inside;
+    b=a;
+  }
+  return inside;
+}
+bool containsOrigin(const Footprint& footprint) {
+  if(std::holds_alternative<CircleFootprint>(footprint)) return true;
+  if(const auto* polygon=std::get_if<PolygonFootprint>(&footprint)) return containsOrigin(*polygon);
+  for(const auto& part:std::get<MultiPolygonFootprint>(footprint).polygons)
+    if(containsOrigin(part)) return true;
+  return false;
+}
+
+struct Node {
+  Pose2D pose;
+  double cost{0.0};
+  double rotation{0.0};
+  std::uint64_t key{no_key};
+  std::uint32_t parent{absent};
+  std::uint32_t samples{1};
+  Segment incoming{};
+  bool expanded{false};
+};
+struct Pending { std::uint32_t parent{absent}; std::uint64_t key{no_key}; bool goal{false}; };
+}  // namespace
+
+class SystematicSearch::Impl {
+ public:
+  explicit Impl(const Costmap& source): map(source) {}
+  const Costmap& map;
+  std::unique_ptr<ObstacleHeuristic> heuristic;
+  GridIndex goal{};
+  bool unknown{false};
+  double penalty{0.0};
+};
+SystematicSearch::SystematicSearch(const Costmap& map): impl_(std::make_unique<Impl>(map)) {}
+SystematicSearch::~SystematicSearch()=default;
+
+SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& request,
+    const CudaSeedConfig& config,double radius,double step,CudaSeedResult& result,
+    const std::function<bool()>& stopped,
+    const std::function<bool(std::vector<Pose2D>,double)>& accept) {
+  const auto started=Clock::now();
+  result.cuda.systematic_search_used=true;
+  auto finish=[&](PlannerStatus status,const char* message) {
+    result.cuda.systematic_search_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
+    return SearchOutcome{status,message};
+  };
+  auto interrupted=[&] { return finish(PlannerStatus::TIMEOUT,"systematic CUDA search interrupted"); };
+  if(stopped()) return interrupted();
+  const auto& map=impl_->map;
+  GridIndex target;
+  map.worldToMap(request.goal.x,request.goal.y,target);
+  const bool hit=config.cache_search_heuristic && impl_->heuristic && impl_->goal.x==target.x && impl_->goal.y==target.y &&
+      impl_->unknown==config.allow_unknown && impl_->penalty==config.cost_penalty;
+  result.cuda.search_heuristic_cache_hit=hit;
+  const auto heuristic_started=Clock::now();
+  if(!hit) {
+    auto field=std::make_unique<ObstacleHeuristic>(map,target,config.allow_unknown,config.cost_penalty,stopped);
+    if(!field->complete()) {
+      result.diagnostics.obstacle_heuristic_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-heuristic_started).count();
+      return interrupted();
+    }
+    impl_->heuristic=std::move(field);
+    impl_->goal=target; impl_->unknown=config.allow_unknown; impl_->penalty=config.cost_penalty;
+  }
+  result.diagnostics.obstacle_heuristic_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-heuristic_started).count();
+  result.diagnostics.obstacle_heuristic_cache_hit=hit;
+  if(stopped()) return interrupted();
+  GridIndex source;
+  map.worldToMap(request.start.x,request.start.y,source);
+  if(containsOrigin(request.footprint) && !std::isfinite(impl_->heuristic->distance(source.x,source.y)))
+    return finish(PlannerStatus::NO_PATH,"robot reference point is disconnected in the costmap");
+
+  const double xy=config.search_xy_resolution;
+  const double width=std::ceil(map.width()*map.resolution()/xy);
+  const double height=std::ceil(map.height()*map.resolution()/xy);
+  if(!std::isfinite(width*height) || width<1.0 || height<1.0 ||
+     width*height*config.search_angle_bins>=static_cast<double>(no_key))
+    return finish(PlannerStatus::INVALID_REQUEST,"systematic search discretization exceeds index capacity");
+  const auto nx=static_cast<std::uint64_t>(width),ny=static_cast<std::uint64_t>(height);
+  auto key=[&](Pose2D pose) {
+    GridIndex cell;
+    if(!map.worldToMap(pose.x,pose.y,cell)) return no_key;
+    const auto x=std::min(nx-1,static_cast<std::uint64_t>(std::floor((pose.x-map.originX())/xy)));
+    const auto y=std::min(ny-1,static_cast<std::uint64_t>(std::floor((pose.y-map.originY())/xy)));
+    const auto yaw=static_cast<std::uint64_t>(std::floor((normalizeYaw(pose.yaw)+kPi)*config.search_angle_bins/(2*kPi)))%config.search_angle_bins;
+    return (y*nx+x)*config.search_angle_bins+yaw;
+  };
+  auto heuristic=[&](Pose2D pose) {
+    GridIndex cell;
+    if(!map.worldToMap(pose.x,pose.y,cell)) return std::numeric_limits<double>::infinity();
+    const double field=impl_->heuristic->distance(cell.x,cell.y);
+    // A point field only orders the frontier. Offset footprints need not contain
+    // their reference point, so an infinite field must not prune those states.
+    return (std::isfinite(field)?field:distance(pose,request.goal))+
+        0.05*std::abs(normalizeYaw(pose.yaw-request.goal.yaw));
+  };
+  std::vector<Node> nodes;
+  // The configured ceiling must not force a large allocation on easy tasks.
+  nodes.reserve(std::min(config.search_max_states,4096U));
+  std::unordered_map<std::uint64_t,std::uint32_t> best;
+  best.reserve(std::min(config.search_max_states,4096U));
+  using Entry=std::pair<double,std::uint32_t>;
+  std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> open;
+  Node first; first.pose=request.start; first.key=key(first.pose);
+  nodes.push_back(first); best.emplace(first.key,0); open.emplace(2.5*heuristic(first.pose),0);
+  result.cuda.search_discovered_states=1;
+
+  CudaSeedConfig edge_config=config;
+  edge_config.max_samples_per_seed=std::min<std::uint32_t>(256,config.max_samples_per_seed);
+  trajectory::SeedBuilder builder(edge_config,radius,step);
+  const auto batch_size=config.search_batch_size;
+  std::vector<Seed> seeds(batch_size);
+  std::vector<Segment> segments(batch_size*stride);
+  std::vector<Pending> pending(batch_size);
+  const auto upload=Clock::now();
+  device.prepare(request.footprint,static_cast<int>(batch_size),static_cast<int>(edge_config.max_samples_per_seed),
+                 config.allow_unknown,config.use_cuda_graph,step*0.5,stride);
+  result.cuda.upload_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-upload).count();
+  const double length=std::max(map.resolution(),xy*2.0);
+  const double arc_length=std::min(length,config.minimum_turning_radius*kPi/4.0);
+  const double rotation_step=2*kPi/config.search_angle_bins;
+  const double connector_range=std::max(0.5,2*std::min(config.minimum_turning_radius,1.0));
+  const std::uint32_t edges_per_parent=(config.allow_reverse?8:4)+
+      (config.allow_in_place_rotation?2:0)+(config.allow_reverse?2:1)*(config.allow_in_place_rotation?2:1);
+  bool work_limited=false,state_limited=false;
+  while(!open.empty()) {
+    if(stopped()) return interrupted();
+    std::fill(seeds.begin(),seeds.end(),Seed{});
+    std::uint32_t count=0,parents=0;
+    std::uint64_t submitted=0;
+    while(!open.empty() && parents<std::max(1U,batch_size/edges_per_parent)) {
+      if(stopped()) return interrupted();
+      const auto index=open.top().second; open.pop();
+      if(nodes[index].expanded || best.at(nodes[index].key)!=index) continue;
+      nodes[index].expanded=true;
+      const Node parent=nodes[index];
+      ++parents; ++result.cuda.search_expanded_states;
+      auto stage=[&](bool built,bool goal) {
+        auto& seed=seeds[count];
+        if(!built) { seed={}; ++result.cuda.oversized_seeds; return; }
+        const auto child_key=key(seed.goal);
+        if(!goal && (child_key==no_key || child_key==parent.key)) { seed={}; return; }
+        const auto samples=static_cast<std::uint64_t>(seed.sample_count);
+        result.diagnostics.generated_nodes+=samples;
+        if(samples>config.max_evaluated_samples-result.diagnostics.expanded_nodes-submitted) {
+          seed={}; work_limited=true; return;
+        }
+        // Reject before GPU submission only when this bin already has no-higher
+        // cost. Full footprint collision always remains a GPU admission step.
+        double cost=seed.score;
+        if(parent.parent!=absent && seed.segment_count) {
+          if(direction(parent.incoming)!=direction(segments[count*stride])) cost+=config.direction_switch_penalty;
+          if(steering(parent.incoming)!=steering(segments[count*stride])) cost+=config.steering_change_penalty;
+        }
+        seed.score=cost;
+        const auto found=best.find(child_key);
+        if(!goal && found!=best.end() && nodes[found->second].cost<=parent.cost+cost) { seed={}; return; }
+        pending[count]={index,child_key,goal}; submitted+=samples; ++count;
+      };
+      for(int reverse=0;reverse<=(config.allow_reverse?1:0);++reverse) {
+        const double sign=reverse?-1.0:1.0;
+        for(double curvature:{0.0,1.0/config.minimum_turning_radius,-1.0/config.minimum_turning_radius}) {
+          const double travel=curvature==0.0?length:arc_length;
+          stage(builder.primitive(parent.pose,sign*travel,curvature,0.0,seeds[count],segments.data()+count*stride),false);
+        }
+        stage(builder.primitive(parent.pose,sign*length*0.5,0.0,0.0,seeds[count],segments.data()+count*stride),false);
+      }
+      if(config.allow_in_place_rotation) for(double angle:{rotation_step,-rotation_step})
+        stage(builder.primitive(parent.pose,0.0,0.0,angle,seeds[count],segments.data()+count*stride),false);
+      if(distance(parent.pose,request.goal)<=connector_range) {
+        for(int reverse=0;reverse<=(config.allow_reverse?1:0);++reverse)
+          for(int rotate=0;rotate<=(config.allow_in_place_rotation?1:0);++rotate)
+            stage(builder.build({parent.pose,request.goal},rotate,reverse,seeds[count],segments.data()+count*stride),true);
+      }
+    }
+    if(!count) continue;
+    const auto checks=device.evaluate(seeds,segments);
+    result.diagnostics.expanded_nodes+=submitted; result.diagnostics.collision_checks+=submitted;
+    result.cuda.gpu_time_ms+=device.kernelMilliseconds();
+    result.cuda.search_gpu_time_ms+=device.kernelMilliseconds();
+    ++result.cuda.batches; ++result.cuda.search_batches;
+    if(device.graphReplayed()) ++result.cuda.graph_replays;
+    if(stopped()) return interrupted();
+    // Goal candidates are already checked by this batch. Validate and return
+    // before storing unrelated children or expanding any further frontier.
+    std::vector<std::pair<double,std::uint32_t>> goals;
+    for(std::uint32_t i=0;i<count;++i) {
+      if(checks[i].collision || !pending[i].goal) continue;
+      const auto parent=pending[i].parent;
+      const double cost=nodes[parent].cost+seeds[i].score+
+          config.cost_penalty*seeds[i].length*checks[i].max_cost/252.0;
+      goals.emplace_back(cost,i);
+    }
+    std::sort(goals.begin(),goals.end());
+    for(const auto& candidate:goals) {
+      if(stopped()) return interrupted();
+      const auto i=candidate.second,parent=pending[i].parent;
+      if(nodes[parent].samples+seeds[i].sample_count-1>config.max_samples_per_seed) {
+        ++result.cuda.oversized_seeds; continue;
+      }
+      std::vector<std::uint32_t> chain;
+      for(auto cursor=parent;nodes[cursor].parent!=absent;cursor=nodes[cursor].parent) chain.push_back(cursor);
+      std::reverse(chain.begin(),chain.end());
+      std::vector<Pose2D> path{request.start};
+      path.reserve(nodes[parent].samples+seeds[i].sample_count-1);
+      for(const auto index:chain) {
+        const auto& node=nodes[index];
+        Seed edge; edge.start=nodes[node.parent].pose; edge.goal=node.pose;
+        edge.segment_count=1; edge.sample_count=node.incoming.end_sample+1;
+        trajectory::appendPath(edge,&node.incoming,path);
+      }
+      trajectory::appendPath(seeds[i],segments.data()+i*stride,path);
+      if(accept(std::move(path),nodes[parent].rotation+seeds[i].rotation))
+        return finish(PlannerStatus::SUCCESS,"validated path found by systematic CUDA search");
+    }
+    for(std::uint32_t i=0;i<count;++i) {
+      if(checks[i].collision || pending[i].goal) continue;
+      const auto parent=pending[i].parent;
+      const double cost=nodes[parent].cost+seeds[i].score+
+          config.cost_penalty*seeds[i].length*checks[i].max_cost/252.0;
+      const auto found=best.find(pending[i].key);
+      if(found!=best.end() && nodes[found->second].cost<=cost) continue;
+      if(nodes.size()>=config.search_max_states) { state_limited=true; continue; }
+      Node child;
+      child.pose=seeds[i].goal; child.cost=cost; child.key=pending[i].key;
+      child.parent=parent; child.incoming=segments[i*stride];
+      child.rotation=nodes[parent].rotation+seeds[i].rotation;
+      child.samples=nodes[parent].samples+seeds[i].sample_count-1;
+      if(child.samples>config.max_samples_per_seed) { ++result.cuda.oversized_seeds; continue; }
+      const auto index=static_cast<std::uint32_t>(nodes.size());
+      if(nodes.size()==nodes.capacity())
+        nodes.reserve(std::min<std::size_t>(config.search_max_states,nodes.capacity()*2));
+      nodes.push_back(child); best[child.key]=index;
+      open.emplace(cost+2.5*heuristic(child.pose),index);
+    }
+    result.cuda.search_discovered_states=static_cast<std::uint32_t>(nodes.size());
+    if(result.diagnostics.expanded_nodes==config.max_evaluated_samples)
+      return finish(PlannerStatus::MAX_NODES_EXCEEDED,"CUDA pose work budget exhausted during systematic search");
+  }
+  if(state_limited) return finish(PlannerStatus::MAX_NODES_EXCEEDED,"systematic search state capacity reached");
+  if(work_limited) return finish(PlannerStatus::MAX_NODES_EXCEEDED,"CUDA pose work budget could not admit remaining edges");
+  return finish(PlannerStatus::NO_PATH,"systematic SE(2) search exhausted at configured resolution; not a proof of continuous infeasibility");
+}
+
+}  // namespace fastsim::se2::cuda_detail

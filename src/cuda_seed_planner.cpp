@@ -1,0 +1,406 @@
+#include "fastsim/se2/cuda_seed_planner.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <mutex>
+#include <numeric>
+#include <queue>
+#include <stdexcept>
+#include <tuple>
+
+
+#include "cuda_seed_device.hpp"
+#include "cuda_trajectory.hpp"
+#include "cuda_systematic_search.hpp"
+
+namespace fastsim::se2 {
+namespace {
+using Clock=std::chrono::steady_clock;
+using cuda_detail::Seed;
+using cuda_detail::Segment;
+using cuda_detail::trajectory::SeedBuilder;
+constexpr double kPi=3.14159265358979323846;
+
+double milliseconds(Clock::time_point start) {
+  return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+}
+bool finite(Pose2D p) { return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.yaw); }
+double distance(Pose2D a,Pose2D b) { return std::hypot(a.x-b.x,a.y-b.y); }
+
+bool footprintFits(const Footprint& footprint) {
+  if(std::holds_alternative<CircleFootprint>(footprint)) return true;
+  if(const auto* polygon=std::get_if<PolygonFootprint>(&footprint)) return polygon->points.size()<=100000;
+  const auto& polygons=std::get<MultiPolygonFootprint>(footprint).polygons;
+  if(polygons.size()>1024) return false;
+  std::size_t vertices=0;
+  for(const auto& polygon:polygons) {
+    if(polygon.points.size()>100000-vertices) return false;
+    vertices+=polygon.points.size();
+  }
+  return true;
+}
+
+double footprintRadius(const Footprint& footprint) {
+  if(const auto* circle=std::get_if<CircleFootprint>(&footprint)) return circle->radius;
+  double radius=0.0;
+  auto add=[&](const PolygonFootprint& polygon) {
+    for(const auto& p:polygon.points) radius=std::max(radius,std::hypot(p.x,p.y));
+  };
+  if(const auto* polygon=std::get_if<PolygonFootprint>(&footprint)) add(*polygon);
+  else for(const auto& part:std::get<MultiPolygonFootprint>(footprint).polygons) add(part);
+  return radius;
+}
+
+// Stable across standard libraries, unlike uniform_real_distribution.
+class Random {
+ public:
+  explicit Random(std::uint64_t seed): state_(seed) {}
+  double unit() {
+    std::uint64_t z=(state_+=0x9e3779b97f4a7c15ULL);
+    z=(z^(z>>30))*0xbf58476d1ce4e5b9ULL;
+    z=(z^(z>>27))*0x94d049bb133111ebULL;
+    z^=z>>31;
+    return static_cast<double>(z>>11)*0x1.0p-53;
+  }
+ private:
+  std::uint64_t state_;
+};
+
+// A cheap point-robot route is only a seed proposal. It never admits a path.
+// Clearance biases the guide away from walls; the GPU checks the full footprint.
+std::vector<Pose2D> guidePath(const Costmap& map,Pose2D start,Pose2D goal,
+                              bool unknown,const std::function<bool()>& stopped) {
+  const auto width=map.width(),height=map.height(),count=map.cells().size();
+  auto blocked=[&](std::size_t i) { const auto c=map.cells()[i]; return c==254||(c==255&&!unknown); };
+  std::vector<float> clearance(count,static_cast<float>(width+height));
+  for(std::size_t y=0;y<height;++y) {
+    if(stopped()) return {};
+    for(std::size_t x=0;x<width;++x) {
+      const auto i=y*width+x;
+      if(blocked(i)) clearance[i]=0.0F;
+      else {
+        if(x) clearance[i]=std::min(clearance[i],clearance[i-1]+1.0F);
+        if(y) clearance[i]=std::min(clearance[i],clearance[i-width]+1.0F);
+        if(x&&y) clearance[i]=std::min(clearance[i],clearance[i-width-1]+1.414214F);
+      }
+    }
+  }
+  for(std::size_t y=height;y-->0;) {
+    if(stopped()) return {};
+    for(std::size_t x=width;x-->0;) {
+      const auto i=y*width+x;
+      if(x+1<width) clearance[i]=std::min(clearance[i],clearance[i+1]+1.0F);
+      if(y+1<height) clearance[i]=std::min(clearance[i],clearance[i+width]+1.0F);
+      if(x+1<width&&y+1<height) clearance[i]=std::min(clearance[i],clearance[i+width+1]+1.414214F);
+    }
+  }
+  GridIndex a,b;
+  if(!map.worldToMap(start.x,start.y,a)||!map.worldToMap(goal.x,goal.y,b)) return {};
+  const auto source=a.y*width+a.x,target=b.y*width+b.x;
+  const auto absent=std::numeric_limits<std::size_t>::max();
+  std::vector<double> costs(count,std::numeric_limits<double>::infinity());
+  std::vector<std::size_t> parent(count,absent);
+  using Entry=std::tuple<double,double,std::size_t>;
+  std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> open;
+  costs[source]=0.0; open.emplace(0.0,0.0,source);
+  constexpr int offsets[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+  std::size_t expanded=0;
+  while(!open.empty()) {
+    if((expanded++%256)==0 && stopped()) return {};
+    const auto [f,g,i]=open.top(); open.pop(); (void)f;
+    if(g!=costs[i]) continue;
+    if(i==target) break;
+    const int x=static_cast<int>(i%width),y=static_cast<int>(i/width);
+    for(const auto& offset:offsets) {
+      const int nx=x+offset[0],ny=y+offset[1];
+      if(nx<0||ny<0||nx>=static_cast<int>(width)||ny>=static_cast<int>(height)) continue;
+      const auto next=static_cast<std::size_t>(ny)*width+nx;
+      if(blocked(next)) continue;
+      if(offset[0]&&offset[1] && (blocked(static_cast<std::size_t>(y)*width+nx)||
+                                blocked(static_cast<std::size_t>(ny)*width+x))) continue;
+      const double step=offset[0]&&offset[1]?std::sqrt(2.0):1.0;
+      const double candidate=g+step*(1.0+8.0/(1.0+clearance[next]));
+      if(candidate>=costs[next]) continue;
+      costs[next]=candidate; parent[next]=i;
+      open.emplace(candidate+std::hypot(nx-static_cast<double>(b.x),ny-static_cast<double>(b.y)),candidate,next);
+    }
+  }
+  if(!std::isfinite(costs[target])) return {};
+  std::vector<Pose2D> raw;
+  for(auto cursor=target;cursor!=source;cursor=parent[cursor]) {
+    if(cursor==absent) return {};
+    raw.push_back(map.mapToWorld(cursor%width,cursor/width));
+  }
+  raw.push_back(start); std::reverse(raw.begin(),raw.end()); raw.back()=goal;
+  auto visible=[&](Pose2D from,Pose2D to) {
+    const auto steps=std::max(1,static_cast<int>(std::ceil(distance(from,to)/(map.resolution()*0.5))));
+    for(int i=0;i<=steps;++i) {
+      const double t=static_cast<double>(i)/steps;
+      GridIndex cell;
+      if(!map.worldToMap(from.x+t*(to.x-from.x),from.y+t*(to.y-from.y),cell)) return false;
+      const auto index=cell.y*width+cell.x;
+      // Preserve some of the guide's clearance during shortcutting. This is a
+      // proposal preference, not a footprint approximation for collision checks.
+      if(blocked(index)||clearance[index]<2.0F) return false;
+    }
+    return true;
+  };
+  std::vector<Pose2D> guide{start};
+  for(std::size_t i=0;i+1<raw.size();) {
+    if(stopped()) return {};
+    std::size_t next=i+1;
+    for(std::size_t j=raw.size()-1;j>i+1;--j)
+      if(visible(raw[i],raw[j])) { next=j; break; }
+    guide.push_back(raw[next]); i=next;
+  }
+  return guide;
+}
+
+
+bool motionValid(const std::vector<Pose2D>& path,const CudaSeedConfig& config) {
+  for(std::size_t i=1;i<path.size();++i) {
+    const auto a=path[i-1],b=path[i];
+    if(!finite(a)||!finite(b)) return false;
+    const double chord=distance(a,b),angle=std::abs(normalizeYaw(b.yaw-a.yaw));
+    if(chord<1e-10) { if(angle>1e-9&&!config.allow_in_place_rotation) return false; continue; }
+    if(!config.allow_reverse && (b.x-a.x)*std::cos(a.yaw)+(b.y-a.y)*std::sin(a.yaw)<-1e-10) return false;
+    if(angle>1e-10 && chord/(2.0*std::sin(angle*0.5))+1e-7<config.minimum_turning_radius) return false;
+  }
+  return true;
+}
+}  // namespace
+
+std::vector<std::string> CudaSeedConfig::validate() const {
+  std::vector<std::string> errors;
+  for(const auto& [name,value]:std::vector<std::pair<const char*,double>>{
+      {"minimum_turning_radius",minimum_turning_radius},{"collision_check_step",collision_check_step},
+      {"path_output_spacing",path_output_spacing},{"max_planning_time_seconds",max_planning_time_seconds},
+      {"search_xy_resolution",search_xy_resolution}})
+    if(!std::isfinite(value)||value<=0.0) errors.emplace_back(std::string(name)+" must be finite and positive");
+  for(const auto& [name,value]:std::vector<std::pair<const char*,double>>{
+      {"in_place_rotation_penalty",in_place_rotation_penalty},{"reverse_penalty",reverse_penalty},
+      {"cost_penalty",cost_penalty},{"non_straight_penalty",non_straight_penalty},
+      {"direction_switch_penalty",direction_switch_penalty},{"steering_change_penalty",steering_change_penalty}})
+    if(!std::isfinite(value)||value<0.0) errors.emplace_back(std::string(name)+" must be finite and non-negative");
+  if(seeds_per_batch<4||seeds_per_batch>1024) errors.emplace_back("seeds_per_batch must be in [4, 1024]");
+  if(max_batches<1||max_batches>64) errors.emplace_back("max_batches must be in [1, 64]");
+  if(max_samples_per_seed<16||max_samples_per_seed>16384) errors.emplace_back("max_samples_per_seed must be in [16, 16384]");
+  if(search_angle_bins<8||search_angle_bins>720) errors.emplace_back("search_angle_bins must be in [8, 720]");
+  if(search_batch_size<32||search_batch_size>1024) errors.emplace_back("search_batch_size must be in [32, 1024]");
+  if(search_max_states<16||search_max_states>1000000) errors.emplace_back("search_max_states must be in [16, 1000000]");
+  if(!max_evaluated_samples) errors.emplace_back("max_evaluated_samples must be positive");
+  if(max_planning_time_seconds>86400.0) errors.emplace_back("planning budget must not exceed one day");
+  return errors;
+}
+
+class CudaSeedPlanner::Impl {
+ public:
+  Impl(Costmap source,int device): map(std::move(source)),batch(map,device) {}
+  Costmap map;
+  mutable cuda_detail::DeviceBatch batch;
+  mutable std::timed_mutex mutex;
+  mutable std::unique_ptr<cuda_detail::SystematicSearch> search;
+};
+
+CudaSeedPlanner::CudaSeedPlanner(Costmap map,int device): impl_(std::make_unique<Impl>(std::move(map),device)) {}
+CudaSeedPlanner::~CudaSeedPlanner()=default;
+std::string CudaSeedPlanner::deviceName() const { return impl_->batch.name(); }
+int CudaSeedPlanner::deviceId() const noexcept { return impl_->batch.device(); }
+
+CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedConfig& config,
+                                    const CancellationToken* cancellation) const {
+  const auto started=Clock::now();
+  CudaSeedResult result;
+  result.map_revision=request.map_revision; result.goal_revision=request.goal_revision;
+  result.robot_revision=request.robot_revision; result.cuda.device_id=deviceId();
+  auto finish=[&](PlannerStatus status,const std::string& message) {
+    result.status=status; result.message=message; result.diagnostics.total_time_ms=milliseconds(started);
+    if(status!=PlannerStatus::SUCCESS) { result.path.clear(); result.directions.clear(); }
+    result.diagnostics.search_time_ms=result.cuda.seed_generation_time_ms+result.cuda.gpu_time_ms+
+        result.cuda.systematic_search_time_ms-result.cuda.search_gpu_time_ms;
+    // GPU event timing includes trajectory rollout and footprint collision kernels.
+    result.diagnostics.collision_check_time_ms=result.cuda.gpu_time_ms+result.cuda.validation_time_ms;
+    return result;
+  };
+  const auto config_errors=config.validate();
+  if(!config_errors.empty()) return finish(PlannerStatus::INVALID_REQUEST,config_errors.front());
+  if(!footprintFits(request.footprint))
+    return finish(PlannerStatus::INVALID_REQUEST,"CUDA footprint exceeds 1024 components or 100000 vertices");
+  const auto footprint_errors=validateFootprint(request.footprint);
+  if(!footprint_errors.empty()) return finish(PlannerStatus::INVALID_REQUEST,footprint_errors.front());
+  if(!finite(request.start)||!finite(request.goal)) return finish(PlannerStatus::INVALID_REQUEST,"start and goal must be finite");
+  const double radius=footprintRadius(request.footprint);
+  if(!std::isfinite(radius)) return finish(PlannerStatus::INVALID_REQUEST,"footprint radius must be finite");
+  const auto deadline=started+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(config.max_planning_time_seconds));
+  auto stopped=[&] { return (cancellation&&cancellation->cancelled())||Clock::now()>=deadline; };
+  auto terminal=[&] {
+    return cancellation&&cancellation->cancelled()?finish(PlannerStatus::CANCELLED,"CUDA seed planning cancelled"):
+        finish(PlannerStatus::TIMEOUT,"CUDA seed planning timed out");
+  };
+  if(stopped()) return terminal();
+  std::unique_lock<std::timed_mutex> lock(impl_->mutex,std::defer_lock);
+  if(!lock.try_lock_until(deadline)||stopped()) return terminal();
+  const auto& map=impl_->map;
+  GridIndex cell;
+  if(!map.worldToMap(request.start.x,request.start.y,cell)) return finish(PlannerStatus::START_OUT_OF_BOUNDS,"start is outside costmap");
+  if(!map.worldToMap(request.goal.x,request.goal.y,cell)) return finish(PlannerStatus::GOAL_OUT_OF_BOUNDS,"goal is outside costmap");
+  CollisionChecker checker(map,config.allow_unknown);
+  if(checker.checkValidated(request.start,request.footprint).collision) return finish(PlannerStatus::START_IN_COLLISION,"start footprint is in collision");
+  if(checker.checkValidated(request.goal,request.footprint).collision) return finish(PlannerStatus::GOAL_IN_COLLISION,"goal footprint is in collision");
+  const double step=std::min({config.collision_check_step,config.path_output_spacing,map.resolution()*0.5});
+  const auto accept=[&](std::vector<Pose2D> path,double rotation) {
+      const auto validation=Clock::now();
+      const bool valid=motionValid(path,config)&&!checker.validatePath(path,request.footprint,step).collision;
+      result.cuda.validation_time_ms+=milliseconds(validation);
+      if(stopped()||!valid) return false;
+      result.path=std::move(path);
+      result.diagnostics.path_length=0.0;
+      result.diagnostics.in_place_rotation_count=0;
+      result.diagnostics.reverse_count=0;
+      result.diagnostics.direction_switch_count=0;
+      result.directions.assign(result.path.size(),1);
+      for(std::size_t j=1;j<result.path.size();++j) {
+        const auto a=result.path[j-1],b=result.path[j];
+        const double length=distance(a,b);
+        const int direction=length<1e-10?0:
+            ((b.x-a.x)*std::cos(a.yaw)+(b.y-a.y)*std::sin(a.yaw)<0.0?-1:1);
+        result.directions[j-1]=static_cast<std::int8_t>(direction);
+        result.diagnostics.path_length+=length;
+        if(direction==0) ++result.diagnostics.in_place_rotation_count;
+        if(direction<0) ++result.diagnostics.reverse_count;
+        if(j>1&&result.directions[j-2]!=direction) ++result.diagnostics.direction_switch_count;
+      }
+      if(result.directions.size()>1) result.directions.back()=result.directions[result.directions.size()-2];
+      result.cuda.in_place_rotation_radians=rotation;
+      return !stopped();
+  };
+  const auto upload=Clock::now();
+  impl_->batch.prepare(request.footprint,static_cast<int>(config.seeds_per_batch),
+                       static_cast<int>(config.max_samples_per_seed),config.allow_unknown,config.use_cuda_graph,step*0.5);
+  result.cuda.upload_time_ms=milliseconds(upload);
+  if(stopped()) return terminal();
+  SeedBuilder builder(config,radius,step);
+  Random random(config.random_seed);
+  std::vector<Pose2D> guide;
+  std::vector<Seed> seeds(config.seeds_per_batch);
+  std::vector<Segment> segments(config.seeds_per_batch*cuda_detail::kMaxSegments);
+  const auto from=request.start,to=request.goal;
+  const double heading=std::atan2(to.y-from.y,to.x-from.x);
+  const double span=std::max(1.0,distance(from,to));
+  // A larger overall budget should extend frontier exploration, not keep
+  // resampling complete routes for a proportional fraction of twenty seconds.
+  const auto seed_deadline=started+std::chrono::duration_cast<Clock::duration>(
+      std::chrono::duration<double>(std::min(1.0,config.max_planning_time_seconds*0.4)));
+  const auto seed_budget=config.enable_systematic_search?
+      std::min<std::uint64_t>(1000000,config.max_evaluated_samples/2):config.max_evaluated_samples;
+  bool sample_budget_limited=false;
+  for(std::uint32_t batch=0;batch<config.max_batches;++batch) {
+    if(stopped()) return terminal();
+    if(config.enable_systematic_search && batch>0 &&
+       (Clock::now()>=seed_deadline || sample_budget_limited)) break;
+    const auto generation=Clock::now();
+    if(batch==1) guide=guidePath(map,from,to,config.allow_unknown,stopped);
+    for(std::uint32_t i=0;i<config.seeds_per_batch;++i) {
+      if(stopped()) return terminal();
+      const auto curved=config.allow_in_place_rotation?config.seeds_per_batch*3/4:config.seeds_per_batch;
+      const bool rotation=i>=curved;
+      const auto local=rotation?i-curved:i;
+      const bool reverse=config.allow_reverse&&(local%4==1);
+      std::vector<Pose2D> points{from};
+      if(batch>0 && guide.size()>2 && local<config.seeds_per_batch/2) {
+        if(guide.size()<=25) {
+          for(std::size_t j=1;j+1<guide.size();++j) {
+            auto point=guide[j];
+            if(local>1) {
+              const double jitter=(random.unit()-0.5)*map.resolution()*(2.0+batch*2.0);
+              const double tangent=std::atan2(guide[j+1].y-guide[j-1].y,guide[j+1].x-guide[j-1].x);
+              point.x-=std::sin(tangent)*jitter; point.y+=std::cos(tangent)*jitter;
+            }
+            points.push_back(point);
+          }
+        } else {
+          // A route with too many corners needs a larger sampling budget or a
+          // different seed. Never truncate its tail and report success.
+          seeds[i]={}; ++result.cuda.oversized_seeds; continue;
+        }
+      } else if(local>1 || (local==1&&!reverse)) {
+        const int waypoints=1+static_cast<int>((local+batch)%3);
+        for(int j=0;j<waypoints;++j) {
+          Pose2D point{};
+          if(local%3==0) {
+            point.x=map.originX()+random.unit()*map.width()*map.resolution();
+            point.y=map.originY()+random.unit()*map.height()*map.resolution();
+          } else {
+            const double t=(j+1.0)/(waypoints+1.0);
+            const double offset=(random.unit()-0.5)*std::min(span,2.0+batch);
+            point.x=from.x+t*(to.x-from.x)-std::sin(heading)*offset;
+            point.y=from.y+t*(to.y-from.y)+std::cos(heading)*offset;
+          }
+          points.push_back(point);
+        }
+      }
+      points.push_back(to);
+      for(std::size_t j=1;j+1<points.size();++j) {
+        points[j].yaw=normalizeYaw(std::atan2(points[j+1].y-points[j-1].y,points[j+1].x-points[j-1].x)+(reverse?kPi:0.0));
+      }
+      if(!builder.build(points,rotation,reverse,seeds[i],segments.data()+i*cuda_detail::kMaxSegments)) {
+        seeds[i]={}; ++result.cuda.oversized_seeds;
+      }
+    }
+    result.cuda.seed_generation_time_ms+=milliseconds(generation);
+    if(stopped()) return terminal();
+    std::uint64_t submitted=0;
+    for(auto& seed:seeds) {
+      const auto count=static_cast<std::uint64_t>(seed.sample_count);
+      result.diagnostics.generated_nodes+=count;
+      if(count>seed_budget-result.diagnostics.expanded_nodes-submitted) {
+        seed={}; sample_budget_limited=true;
+      } else submitted+=count;
+    }
+    if(!submitted && sample_budget_limited) {
+      if(config.enable_systematic_search) break;
+      return finish(PlannerStatus::MAX_NODES_EXCEEDED,"CUDA sample budget cannot admit another complete seed");
+    }
+    const auto checks=impl_->batch.evaluate(seeds,segments);
+    result.diagnostics.expanded_nodes+=submitted;
+    ++result.cuda.batches;
+    result.cuda.gpu_time_ms+=impl_->batch.kernelMilliseconds();
+    if(impl_->batch.graphReplayed()) ++result.cuda.graph_replays;
+    std::vector<std::pair<double,std::size_t>> candidates;
+    for(std::size_t i=0;i<seeds.size();++i) {
+      if(!seeds[i].sample_count) continue;
+      ++result.cuda.seeds_evaluated;
+      result.diagnostics.collision_checks+=seeds[i].sample_count;
+      if(!checks[i].collision) {
+        ++result.cuda.feasible_seeds;
+        const double score=seeds[i].score+config.cost_penalty*seeds[i].length*checks[i].max_cost/252.0;
+        candidates.emplace_back(score,i);
+      }
+    }
+    if(stopped()) return terminal();
+    std::sort(candidates.begin(),candidates.end());
+    for(const auto& [score,index]:candidates) {
+      (void)score;
+      if(stopped()) return terminal();
+      auto path=impl_->batch.path(static_cast<int>(index),seeds[index].sample_count);
+      if(accept(std::move(path),seeds[index].rotation))
+        return finish(PlannerStatus::SUCCESS,"validated CUDA seed path found");
+      if(stopped()) return terminal();
+    }
+  }
+  if(config.enable_systematic_search) {
+    if(stopped()) return terminal();
+    if(!impl_->search) impl_->search=std::make_unique<cuda_detail::SystematicSearch>(map);
+    const auto outcome=impl_->search->run(impl_->batch,request,config,radius,step,result,stopped,accept);
+    if(stopped()) return terminal();
+    return finish(outcome.status,outcome.message);
+  }
+  if(sample_budget_limited)
+    return finish(PlannerStatus::MAX_NODES_EXCEEDED,"CUDA sample budget exhausted without a validated path");
+  return finish(PlannerStatus::NO_PATH,"CUDA seed budget exhausted; this is not a proof of infeasibility");
+}
+
+}  // namespace fastsim::se2

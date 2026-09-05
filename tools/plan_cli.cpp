@@ -35,20 +35,22 @@ struct Arguments {
   std::cerr
       << "Usage: fastsim-se2-plan --map MAP.{csv,pgm} --resolution METERS\n"
       << "       --start X Y YAW --goal X Y YAW [options]\n\n"
-      << "Map values use 0 for free, 253/254 for occupied, and 255 for unknown.\n"
+      << "Map values use 0 for free, 1..253 for soft cost, 254 for occupied, and 255 for unknown.\n"
       << "CSV rows run from y=0 upward; PGM is converted from top-to-bottom image order.\n\n"
       << "Options:\n"
       << "  --origin X Y               Map lower-left origin (default 0 0)\n"
       << "  --radius R                 Circular footprint (default 0.25)\n"
       << "  --polygon FILE             Polygon x,y CSV; repeat for multi-polygon\n"
       << "  --turning-radius R         Minimum turning radius\n"
-      << "  --forward-only             Disable reverse motion\n"
-      << "  --allow-rotation           Enable in-place rotation\n"
+      << "  --forward-only             Disable reverse motion (default)\n"
+      << "  --allow-rotation           Enable in-place rotation (default; penalized)\n"
+      << "  --allow-reverse            Enable reverse motion\n"
+      << "  --no-rotation              Prohibit in-place rotation\n"
       << "  --allow-unknown            Permit unknown map cells\n"
       << "  --max-time SECONDS         Planning timeout\n"
-      << "  --max-nodes COUNT          Expanded-node limit\n"
-      << "  --angle-bins COUNT         Heading discretization\n"
-      << "  --no-smoothing             Disable path smoothing\n"
+      << "  --max-nodes COUNT          Dense candidate sample budget\n"
+      << "  --angle-bins COUNT         Legacy utility heading discretization\n"
+      << "  --no-smoothing             Legacy smoothing utility flag\n"
       << "  --path-csv FILE            Path output (default path.csv)\n"
       << "  --result-json FILE         Full result output (default result.json)\n"
       << "  --svg FILE                 Drawing output (default plan.svg)\n";
@@ -115,6 +117,10 @@ Arguments parse(int argc, char** argv) {
       args.config.allow_reverse = false;
     } else if (option == "--allow-rotation") {
       args.config.allow_in_place_rotation = true;
+    } else if (option == "--allow-reverse") {
+      args.config.allow_reverse = true;
+    } else if (option == "--no-rotation") {
+      args.config.allow_in_place_rotation = false;
     } else if (option == "--allow-unknown") {
       args.config.allow_unknown = true;
     } else if (option == "--no-smoothing") {

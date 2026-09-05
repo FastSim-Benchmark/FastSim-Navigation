@@ -1,4 +1,4 @@
-"""Native C++ Hybrid A* SE(2) navigation interfaces."""
+"""Native C++/CUDA SE(2) navigation with the established public interfaces."""
 
 from ._se2_planner import *
 

@@ -20,9 +20,7 @@ void nonNegative(double value, const char* name,
 
 std::vector<std::string> PlannerConfig::validate() const {
   std::vector<std::string> errors;
-  if (!allow_in_place_rotation) {
-    positive(minimum_turning_radius, "minimum_turning_radius", errors);
-  }
+  positive(minimum_turning_radius, "minimum_turning_radius", errors);
   if (angle_bins < 8) errors.emplace_back("angle_bins must be at least 8");
   nonNegative(position_tolerance, "position_tolerance", errors);
   nonNegative(yaw_tolerance, "yaw_tolerance", errors);
@@ -36,6 +34,8 @@ std::vector<std::string> PlannerConfig::validate() const {
   nonNegative(retrospective_penalty, "retrospective_penalty", errors);
   if (max_expanded_nodes == 0) errors.emplace_back("max_expanded_nodes must be positive");
   positive(max_planning_time_seconds, "max_planning_time_seconds", errors);
+  if (max_planning_time_seconds > 86400.0)
+    errors.emplace_back("planning budget must not exceed one day");
   if (terminal_check_interval == 0) errors.emplace_back("terminal_check_interval must be positive");
   positive(analytic_expansion_ratio, "analytic_expansion_ratio", errors);
   positive(analytic_expansion_max_length, "analytic_expansion_max_length", errors);

@@ -1,24 +1,25 @@
 # fastsim-navigation
 
-FastSim's standalone Hybrid A* SE(2) navigation package, with a Python API and the `fastsim-se2-plan` command-line tool.
+FastSim's standalone CUDA batched-seed SE(2) navigation package, with a Python API and the `fastsim-se2-plan` command-line tool.
 
 ## Installation
 
-Installing the prebuilt PyPI package is the recommended option for Python users. The same navigation implementation can also be built from the source repository for C++ embedding or project development.
+This development version requires an NVIDIA GPU (compute capability 7.5+), a
+compatible driver and CUDA runtime, and native OMPL/Boost libraries. Build from
+the source repository using `docs/cuda-seeds.md`. CUDA is enabled by default.
+Source defaults allow 20 seconds, 20 million evaluated poses and one million
+search records, with immediate return after a fully validated route is found.
+Previously published CPU wheels are not upgraded by this source change.
 
-The published distribution supports:
+The Python package currently targets CPython 3.12 and Linux x86-64. Locally built
+wheels require their native runtime libraries and are not automatically portable
+release artifacts. No source distribution is published. C++ consumers can build
+from the repository without Python.
 
-- CPython 3.12
-- Linux x86-64
-- glibc 2.35 or newer
-
-Only prebuilt wheels are published; there is no source distribution. OMPL and the required Boost runtime libraries are bundled in the wheel, so users do not need a local build environment or system navigation libraries.
-
-```bash
-python3.12 -m pip install --only-binary=:all: fastsim-navigation
-```
-
-On an unsupported Python version or platform, pip reports that no compatible distribution is available and does not attempt to compile the package locally.
+The historical `HybridAStar` class name, constructors, configuration fields,
+request/result schemas, and CLI entry point are preserved. The original CPU
+search is removed; these calls now run the CUDA seed engine. Missing GPUs fail
+explicitly. Defaults allow penalized in-place rotation and prohibit reverse.
 
 ## Python API
 
@@ -37,7 +38,8 @@ request.footprint = se2.CircleFootprint(0.2)
 
 config = se2.PlannerConfig()
 config.minimum_turning_radius = 0.4
-config.allow_reverse = True
+config.allow_reverse = False
+config.allow_in_place_rotation = True
 
 result = planner.plan(request, config)
 if result.status == se2.PlannerStatus.SUCCESS:
@@ -47,11 +49,13 @@ if result.status == se2.PlannerStatus.SUCCESS:
 
 Key features include:
 
-- Dubins and Reeds-Shepp kinematics with analytic expansion
-- Forward and reverse motion, direction changes, and optional in-place rotation
+- Batched route seeds, continuous Dubins curves, and GPU collision checking
+- Systematic position/heading exploration after seed failure, sharing the same deadline
+- Forward motion by default, penalized in-place rotation, and opt-in reverse
 - Circular, polygon, and multipolygon robot footprints
 - `uint8` costmaps, unknown-space policies, and costmap inflation
-- Cached obstacle heuristics, path smoothing, resampling, and curvature validation
+- Resident maps and CUDA Graph reuse; independent CPU validation
+- Standalone heuristic, kinematics, smoothing, and resampling utilities
 - Timeouts, node limits, cancellation, diagnostics, and revision propagation
 - CSV and PGM map input, CSV and JSON path output, and SVG path rendering
 
@@ -69,6 +73,14 @@ fastsim-se2-plan \
   --svg plan.svg
 ```
 
-Run with `--help` to list all options. Costmap values use `0` for free space, `1..252` for soft costs, `253/254` for obstacles, and `255` for unknown space.
+Run with `--help` to list all options. Costmap values use `0` for free space, `1..253` for soft costs, `254` for lethal obstacles, and `255` for unknown space.
 
 Third-party component and license information is included in the wheel under `fastsim_navigation/licenses/`.
+
+## GPU configuration
+
+Default CMake builds contain native kernels for multiple NVIDIA architectures
+and PTX for forward JIT compatibility. Use `CUDA_VISIBLE_DEVICES` to select the
+GPU used by existing calls, or the advanced `fastsim_navigation.cuda` API's
+`device_id`. See `docs/cuda-seeds.md` for the compatibility matrix, source build,
+configuration mapping, and benchmarks.

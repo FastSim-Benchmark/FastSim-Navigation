@@ -20,11 +20,9 @@ int main() {
   request.map_revision = 1;
 
   PlannerConfig config;
-  config.angle_bins = 48;
-  config.analytic_expansion_ratio = 1.0;
-  config.analytic_expansion_max_length = 12.0;
+  config.allow_in_place_rotation = true;  // prefer translating turns
+  config.allow_reverse = false;
   config.max_planning_time_seconds = 2.0;
-  config.smooth_path = false;
 
   HybridAStar planner(map);
   const PlannerResult result = planner.plan(request, config);

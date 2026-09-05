@@ -10,6 +10,11 @@ namespace fastsim::se2 {
 
 ObstacleHeuristic::ObstacleHeuristic(const Costmap& map, GridIndex goal,
                                      bool allow_unknown, double cost_penalty)
+    : ObstacleHeuristic(map,goal,allow_unknown,cost_penalty,{}) {}
+
+ObstacleHeuristic::ObstacleHeuristic(const Costmap& map, GridIndex goal,
+                                     bool allow_unknown, double cost_penalty,
+                                     const std::function<bool()>& stopped)
     : width_(map.width()), height_(map.height()),
       distances_(width_ * height_, std::numeric_limits<double>::infinity()) {
   if (!map.isInside(goal.x, goal.y)) throw std::out_of_range("heuristic goal outside map");
@@ -17,7 +22,9 @@ ObstacleHeuristic::ObstacleHeuristic(const Costmap& map, GridIndex goal,
   std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
   distances_[goal.y*width_+goal.x]=0.0; queue.emplace(0.0,goal.y,goal.x);
   constexpr int offsets[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+  std::size_t expanded=0;
   while(!queue.empty()) {
+    if((expanded++%256)==0 && stopped && stopped()) return;
     const auto [distance,y,x]=queue.top(); queue.pop();
     if(distance!=distances_[y*width_+x]) continue;
     for(const auto& offset:offsets) {
@@ -32,9 +39,11 @@ ObstacleHeuristic::ObstacleHeuristic(const Costmap& map, GridIndex goal,
       if(candidate<stored) { stored=candidate; queue.emplace(candidate,static_cast<std::size_t>(ny),static_cast<std::size_t>(nx)); }
     }
   }
+  complete_=true;
 }
 
 double ObstacleHeuristic::distance(std::size_t x,std::size_t y) const {
+  if(!complete_) throw std::logic_error("incomplete obstacle heuristic");
   if(x>=width_||y>=height_) throw std::out_of_range("heuristic index outside map");
   return distances_[y*width_+x];
 }
