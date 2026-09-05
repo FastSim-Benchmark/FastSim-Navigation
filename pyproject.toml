@@ -9,7 +9,7 @@ backend-path = ["."]
 [project]
 name = "fastsim-navigation"
 version = "0.1.4"
-description = "Native C++17/CUDA batched-seed SE(2) navigation for Python"
+description = "C++17/CUDA SE(2) navigation with batched trajectory seeds and systematic search"
 readme = "PYPI_README.md"
 requires-python = ">=3.12,<3.13"
 license = "MIT"

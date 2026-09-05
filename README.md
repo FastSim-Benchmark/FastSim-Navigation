@@ -1,8 +1,8 @@
-# FastSim C++ SE(2) Navigation
+# FastSim Navigation
 
 [![PyPI](https://img.shields.io/pypi/v/fastsim-navigation.svg)](https://pypi.org/project/fastsim-navigation/)
 
-FastSim C++ SE(2) Navigation is a simulator-independent C++17/CUDA batched-seed navigation library. The core library has no dependency on ROS, Nav2, Isaac, USD, or the Python runtime, so it can be embedded directly in robotics applications. Python bindings are available as an optional module.
+FastSim Navigation is a simulator-independent C++17/CUDA SE(2) navigation library combining batched trajectory seeds with systematic search. The core library has no dependency on ROS, Nav2, Isaac, USD, or the Python runtime, so it can be embedded directly in robotics applications. Python bindings are available as an optional module.
 
 Features include:
 
@@ -20,6 +20,26 @@ Features include:
 - CSV and PGM map input, CSV and JSON path output, and SVG path rendering
 - Existing C++/Python/CLI interfaces, including the historical `HybridAStar` name;
   see [CUDA planning and GPU setup](docs/cuda-seeds.md)
+
+## Planning algorithm
+
+The planner uses two stages under a shared time and work budget:
+
+1. **Batched trajectory seeds.** The CPU proposes complete routes using continuous
+   Dubins curves, deterministic sampling, and a point-robot route guide. CUDA rolls
+   out the trajectories and checks the full robot footprint against the costmap.
+2. **Systematic SE(2) search.** If the seed stage finds no validated route, the CPU
+   maintains a position/heading frontier while CUDA checks candidate motion edges
+   in batches. A validated goal connection reconstructs the route.
+
+Both stages independently validate the final route on the CPU and return as soon
+as a candidate passes validation. The planner seeks a feasible path within its
+budget; it does not guarantee a globally optimal path or completeness.
+
+`HybridAStar` is the historical C++ and Python API name. It now delegates to the
+same CUDA engine as `CudaSeedPlanner`; the original CPU Hybrid A* implementation
+has been removed. See [algorithm details and GPU setup](docs/cuda-seeds.md) and
+[the synthetic evaluation and its limits](docs/cuda-success-rate.md).
 
 ## Installation
 

@@ -1,6 +1,13 @@
 # fastsim-navigation
 
-FastSim's standalone CUDA batched-seed SE(2) navigation package, with a Python API and the `fastsim-se2-plan` command-line tool.
+FastSim's simulator-independent C++17/CUDA SE(2) navigation package combines batched trajectory seeds with systematic search, with a Python API and the `fastsim-se2-plan` command-line tool.
+
+The CPU proposes routes and maintains the search frontier; CUDA performs batched
+trajectory rollout and full-footprint collision checks. Both planning stages
+require independent final CPU validation and return on the first validated route.
+Planning is bounded by time and work limits, without a global optimality or
+completeness guarantee. `HybridAStar` remains the historical API name for this
+CUDA engine.
 
 ## Installation
 

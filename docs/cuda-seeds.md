@@ -1,4 +1,4 @@
-# CUDA seed planning and API migration
+# CUDA trajectory seeds, systematic SE(2) search, and API migration
 
 The existing `HybridAStar` public API now finds feasible SE(2) paths with a
 CUDA batched-seed engine. The original Hybrid A* search implementation has been
@@ -212,8 +212,11 @@ expose separately measured `result.cuda` timings.
    connection to the exact goal triggers backtracking and the same independent
    final CPU validation.
 
-This is a sampling planner, not a GPU port of the Hybrid A* priority queue or a
-gradient-based cuRobo trajectory optimizer. CPU seed preparation, GPU execution,
+The engine combines sampled complete-route seeds with systematic SE(2) frontier
+search. It returns the first independently validated route within the configured
+budget, without a global optimality or completeness guarantee. The CPU owns route
+proposals and the search frontier; CUDA batches rollout and collision checking.
+CPU seed preparation, GPU execution,
 and CPU final validation are separately timed. CUDA Graph replay captures the
 repeated clear/rollout/collision kernel sequence; host uploads happen before the
 graph and candidate summaries are downloaded once per batch. No Python loop
