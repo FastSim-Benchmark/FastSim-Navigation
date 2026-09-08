@@ -1,5 +1,11 @@
 # fastsim-navigation
 
+Source version 0.1.5 retains analytic straight, circular-arc and rotation
+primitives in `PlannerResult.segments` for curvature-aware trajectory timing.
+See the repository's analytic-segment contract for the required sampling bound
+and the position-playback collision envelope. Existing native consumers must
+be rebuilt for the new result layout.
+
 FastSim's simulator-independent C++17/CUDA SE(2) navigation package combines batched trajectory seeds with systematic search, with a Python API and the `fastsim-se2-plan` command-line tool.
 
 The CPU proposes routes and maintains the search frontier; CUDA performs batched

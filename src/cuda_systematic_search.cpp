@@ -75,7 +75,7 @@ SystematicSearch::~SystematicSearch()=default;
 SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& request,
     const CudaSeedConfig& config,double radius,double step,CudaSeedResult& result,
     const std::function<bool()>& stopped,
-    const std::function<bool(std::vector<Pose2D>,double)>& accept) {
+    const std::function<bool(std::vector<Pose2D>,double,std::vector<PathSegment>)>& accept) {
   const auto started=Clock::now();
   result.cuda.systematic_search_used=true;
   auto finish=[&](PlannerStatus status,const char* message) {
@@ -152,7 +152,7 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
   std::vector<Pending> pending(batch_size);
   const auto upload=Clock::now();
   device.prepare(request.footprint,static_cast<int>(batch_size),static_cast<int>(edge_config.max_samples_per_seed),
-                 config.allow_unknown,config.use_cuda_graph,step*0.5,stride);
+                 config.allow_unknown,config.use_cuda_graph,step,stride);
   result.cuda.upload_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-upload).count();
   const double length=std::max(map.resolution(),xy*2.0);
   const double arc_length=std::min(length,config.minimum_turning_radius*kPi/4.0);
@@ -240,15 +240,18 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
       for(auto cursor=parent;nodes[cursor].parent!=absent;cursor=nodes[cursor].parent) chain.push_back(cursor);
       std::reverse(chain.begin(),chain.end());
       std::vector<Pose2D> path{request.start};
+      std::vector<PathSegment> curves;
       path.reserve(nodes[parent].samples+seeds[i].sample_count-1);
       for(const auto index:chain) {
         const auto& node=nodes[index];
         Seed edge; edge.start=nodes[node.parent].pose; edge.goal=node.pose;
         edge.segment_count=1; edge.sample_count=node.incoming.end_sample+1;
         trajectory::appendPath(edge,&node.incoming,path);
+        trajectory::appendSegments(edge,&node.incoming,curves);
       }
       trajectory::appendPath(seeds[i],segments.data()+i*stride,path);
-      if(accept(std::move(path),nodes[parent].rotation+seeds[i].rotation))
+      trajectory::appendSegments(seeds[i],segments.data()+i*stride,curves);
+      if(accept(std::move(path),nodes[parent].rotation+seeds[i].rotation,std::move(curves)))
         return finish(PlannerStatus::SUCCESS,"validated path found by systematic CUDA search");
     }
     for(std::uint32_t i=0;i<count;++i) {

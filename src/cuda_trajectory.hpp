@@ -31,6 +31,17 @@ inline Pose2D sampleSegment(const Segment& segment,double t) {
   return pose;
 }
 
+inline void appendSegments(const Seed& seed,const Segment* segments,
+                           std::vector<PathSegment>& output) {
+  int previous=0;
+  for(int i=0;i<seed.segment_count;++i) {
+    const auto& segment=segments[i];
+    output.push_back({segment.start,segment.length,segment.curvature,segment.rotation,
+                      static_cast<std::uint32_t>(segment.end_sample-previous)});
+    previous=segment.end_sample;
+  }
+}
+
 // Backtracking runs once for a winning route. GPU admission uses the same
 // segment subdivision, with an independent CPU path check before SUCCESS.
 inline void appendPath(const Seed& seed,const Segment* segments,std::vector<Pose2D>& path) {

@@ -25,6 +25,12 @@ void valid(const Costmap& map,const PlanRequest& request,const CudaSeedResult& r
   CHECK(result.path.size()==result.directions.size());
   CHECK(!result.path.empty());
   CHECK(result.path.front().x==request.start.x);
+  std::size_t intervals=0;
+  for(const auto& segment:result.segments) {
+    CHECK(segment.sample_count>0);
+    intervals+=segment.sample_count;
+  }
+  CHECK(intervals+1==result.path.size());
   CHECK(result.path.back().x==request.goal.x && result.path.back().y==request.goal.y);
   CHECK(std::abs(normalizeYaw(result.path.back().yaw-request.goal.yaw))<1e-10);
   CHECK(std::find(result.directions.begin(),result.directions.end(),-1)==result.directions.end());

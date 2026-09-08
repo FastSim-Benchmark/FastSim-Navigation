@@ -258,6 +258,15 @@ void saveResultJson(const PlannerResult& result, const std::string& path) {
            << ", \"yaw\": " << pose.yaw << ", \"direction\": "
            << direction << '}' << (index + 1 == result.path.size() ? "\n" : ",\n");
   }
+  stream << "  ],\n  \"segments\": [\n";
+  for (std::size_t index = 0; index < result.segments.size(); ++index) {
+    const auto& segment = result.segments[index];
+    stream << "    {\"start\": [" << segment.start.x << ", " << segment.start.y
+           << ", " << segment.start.yaw << "], \"length\": " << segment.length
+           << ", \"curvature\": " << segment.curvature << ", \"rotation\": " << segment.rotation
+           << ", \"sample_count\": " << segment.sample_count << '}'
+           << (index + 1 == result.segments.size() ? "\n" : ",\n");
+  }
   stream << "  ]\n}\n";
   if (!stream) {
     throw std::runtime_error("failed to write result JSON: " + path);

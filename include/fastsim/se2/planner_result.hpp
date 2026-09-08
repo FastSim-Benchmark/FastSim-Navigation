@@ -40,6 +40,19 @@ struct PlannerDiagnostics {
   std::uint32_t in_place_rotation_count{0};
 };
 
+// Analytic geometry used by GPU rollout, in path order. length is signed
+// travel; curvature is d(yaw)/d(length). rotation is an in-place yaw change.
+// sample_count is the number of validated intervals, excluding the start.
+// Consumers using position interpolation must advance at most 1/sample_count
+// in normalized segment progress per frame to retain the swept-path envelope.
+struct PathSegment {
+  Pose2D start;
+  double length{0.0};
+  double curvature{0.0};
+  double rotation{0.0};
+  std::uint32_t sample_count{0};
+};
+
 struct PlannerResult {
   PlannerStatus status{PlannerStatus::INTERNAL_ERROR};
   std::string message;
@@ -50,6 +63,7 @@ struct PlannerResult {
   std::uint64_t map_revision{0};
   std::uint64_t goal_revision{0};
   std::uint64_t robot_revision{0};
+  std::vector<PathSegment> segments;
 
   bool matchesRevisions(std::uint64_t current_map_revision,
                         std::uint64_t current_goal_revision,

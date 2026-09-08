@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory(prefix="navigation-cli-") as temporary:
     completed = subprocess.run(command, cwd=root, check=True, capture_output=True, text=True, timeout=20)
     assert "CUDA" in completed.stdout
     result = json.loads((root / "result.json").read_text())
-    assert set(result) == {"status", "message", "revisions", "diagnostics", "path"}
+    assert set(result) == {"status", "message", "revisions", "diagnostics", "path", "segments"}
+    assert sum(segment["sample_count"] for segment in result["segments"]) + 1 == len(result["path"])
     assert result["status"] == "SUCCESS"
     assert result["diagnostics"]["in_place_rotation_count"] == 0
     assert all(pose["direction"] == 1 for pose in result["path"])

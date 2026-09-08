@@ -16,6 +16,8 @@ Features include:
 - Standalone kinematics, heuristics, smoothing, and resampling utilities
 - A 20-second default deadline, bounded work, cancellation, and map/goal/robot revisions
 - Complete paths with per-pose directions, status, messages, and performance diagnostics
+- Analytic straight/arc/rotation segments retained for curvature-aware timing;
+  see [segment and playback contract](docs/analytic-segments.md)
 - C++, Python, and CLI interfaces
 - CSV and PGM map input, CSV and JSON path output, and SVG path rendering
 - Existing C++/Python/CLI interfaces, including the historical `HybridAStar` name;
@@ -145,7 +147,7 @@ Public interfaces are organized by responsibility under `include/fastsim/se2/`:
 | `Costmap` | Array-backed costmaps and world/grid coordinate conversion |
 | `PlanRequest` / `PlannerConfig` | Start and goal poses, footprint, revisions, and all planner parameters |
 | `HybridAStar::plan` | Planning and cancellation |
-| `PlannerResult` | Status, path, directions, diagnostics, and revisions |
+| `PlannerResult` | Status, path, directions, analytic segments, diagnostics, and revisions |
 | `CollisionChecker` | Collision checks for a single pose or a complete path |
 | `inflateCostmap` | Costmap inflation |
 | `KinematicStateSpace` | Dubins/Reeds-Shepp distance and interpolation |

@@ -204,12 +204,21 @@ PYBIND11_MODULE(_se2_planner, module) {
       .def_readwrite("direction_switch_count", &PlannerDiagnostics::direction_switch_count)
       .def_readwrite("in_place_rotation_count", &PlannerDiagnostics::in_place_rotation_count);
 
+  py::class_<PathSegment>(module, "PathSegment")
+      .def(py::init<>())
+      .def_readwrite("start", &PathSegment::start)
+      .def_readwrite("length", &PathSegment::length)
+      .def_readwrite("curvature", &PathSegment::curvature)
+      .def_readwrite("rotation", &PathSegment::rotation)
+      .def_readwrite("sample_count", &PathSegment::sample_count);
+
   py::class_<PlannerResult>(module, "PlannerResult")
       .def(py::init<>())
       .def_readwrite("status", &PlannerResult::status)
       .def_readwrite("message", &PlannerResult::message)
       .def_readwrite("path", &PlannerResult::path)
       .def_readwrite("directions", &PlannerResult::directions)
+      .def_readwrite("segments", &PlannerResult::segments)
       .def_property_readonly("path_array", [](const PlannerResult& result) {
         py::array_t<double> array({result.path.size(), std::size_t{3}});
         auto values = array.mutable_unchecked<2>();

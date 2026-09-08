@@ -218,7 +218,7 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   result.robot_revision=request.robot_revision; result.cuda.device_id=deviceId();
   auto finish=[&](PlannerStatus status,const std::string& message) {
     result.status=status; result.message=message; result.diagnostics.total_time_ms=milliseconds(started);
-    if(status!=PlannerStatus::SUCCESS) { result.path.clear(); result.directions.clear(); }
+    if(status!=PlannerStatus::SUCCESS) { result.path.clear(); result.directions.clear(); result.segments.clear(); }
     result.diagnostics.search_time_ms=result.cuda.seed_generation_time_ms+result.cuda.gpu_time_ms+
         result.cuda.systematic_search_time_ms-result.cuda.search_gpu_time_ms;
     // GPU event timing includes trajectory rollout and footprint collision kernels.
@@ -251,12 +251,13 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   if(checker.checkValidated(request.start,request.footprint).collision) return finish(PlannerStatus::START_IN_COLLISION,"start footprint is in collision");
   if(checker.checkValidated(request.goal,request.footprint).collision) return finish(PlannerStatus::GOAL_IN_COLLISION,"goal footprint is in collision");
   const double step=std::min({config.collision_check_step,config.path_output_spacing,map.resolution()*0.5});
-  const auto accept=[&](std::vector<Pose2D> path,double rotation) {
+  const auto accept=[&](std::vector<Pose2D> path,double rotation,std::vector<PathSegment> curves) {
       const auto validation=Clock::now();
       const bool valid=motionValid(path,config)&&!checker.validatePath(path,request.footprint,step).collision;
       result.cuda.validation_time_ms+=milliseconds(validation);
       if(stopped()||!valid) return false;
       result.path=std::move(path);
+      result.segments=std::move(curves);
       result.diagnostics.path_length=0.0;
       result.diagnostics.in_place_rotation_count=0;
       result.diagnostics.reverse_count=0;
@@ -278,8 +279,11 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       return !stopped();
   };
   const auto upload=Clock::now();
+  // Half a step covers an arbitrary point on the analytic curve relative to
+  // a validated sample. The other half covers position-linear playback whose
+  // frame progress does not exceed one validated interval (PathSegment).
   impl_->batch.prepare(request.footprint,static_cast<int>(config.seeds_per_batch),
-                       static_cast<int>(config.max_samples_per_seed),config.allow_unknown,config.use_cuda_graph,step*0.5);
+                       static_cast<int>(config.max_samples_per_seed),config.allow_unknown,config.use_cuda_graph,step);
   result.cuda.upload_time_ms=milliseconds(upload);
   if(stopped()) return terminal();
   SeedBuilder builder(config,radius,step);
@@ -386,7 +390,9 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       (void)score;
       if(stopped()) return terminal();
       auto path=impl_->batch.path(static_cast<int>(index),seeds[index].sample_count);
-      if(accept(std::move(path),seeds[index].rotation))
+      std::vector<PathSegment> curves;
+      cuda_detail::trajectory::appendSegments(seeds[index],segments.data()+index*cuda_detail::kMaxSegments,curves);
+      if(accept(std::move(path),seeds[index].rotation,std::move(curves)))
         return finish(PlannerStatus::SUCCESS,"validated CUDA seed path found");
       if(stopped()) return terminal();
     }

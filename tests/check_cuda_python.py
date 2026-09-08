@@ -2,6 +2,7 @@
 
 import argparse
 import importlib
+import math
 import os
 import subprocess
 import sys
@@ -53,6 +54,24 @@ class CudaBindingsTest(unittest.TestCase):
         self.assertEqual(result.cuda.device_id, 0)
         self.assertEqual(result.diagnostics.in_place_rotation_count, 0)
         self.assertTrue(self.planner.device_name)
+        offset = 0
+        self.assertGreater(len(result.segments), 0)
+        self.assertLess(len(result.segments), len(result.path))
+        for segment in result.segments:
+            self.assertGreater(segment.sample_count, 0)
+            for i in range(segment.sample_count + 1):
+                t = i / segment.sample_count
+                angle = t * (segment.rotation or segment.length * segment.curvature)
+                half = angle / 2
+                travel = t * segment.length * (math.sin(half) / half if half else 1)
+                x = segment.start.x + travel * math.cos(segment.start.yaw + half)
+                y = segment.start.y + travel * math.sin(segment.start.yaw + half)
+                yaw = segment.start.yaw + angle
+                actual = result.path_array[offset + i]
+                np.testing.assert_allclose(actual[:2], [x, y], atol=1e-10)
+                self.assertLess(abs(math.atan2(math.sin(actual[2] - yaw), math.cos(actual[2] - yaw))), 1e-10)
+            offset += segment.sample_count
+        self.assertEqual(offset + 1, len(result.path))
 
     def test_invalid_and_cancelled(self):
         config = cuda.CudaSeedConfig()
@@ -64,6 +83,7 @@ class CudaBindingsTest(unittest.TestCase):
         result = self.planner.plan(self.request, cuda.CudaSeedConfig(), token)
         self.assertEqual(result.status, core.PlannerStatus.CANCELLED)
         self.assertEqual(result.path_array.shape[0], 0)
+        self.assertEqual(result.segments, [])
         self.assertGreater(result.diagnostics.total_time_ms, 0)
         with self.assertRaises(ValueError):
             cuda.CudaSeedPlanner(self.costmap, -1)
