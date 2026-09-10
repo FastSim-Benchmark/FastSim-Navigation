@@ -40,6 +40,7 @@ class DeviceBatch {
  public:
   DeviceBatch(const Costmap& map, int device);
   ~DeviceBatch();
+  void updateCostmap(const Costmap& previous, const Costmap& next);
   DeviceBatch(const DeviceBatch&) = delete;
   DeviceBatch& operator=(const DeviceBatch&) = delete;
   void prepare(const Footprint& footprint, int seeds, int samples,

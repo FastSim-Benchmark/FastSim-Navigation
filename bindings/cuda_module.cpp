@@ -61,6 +61,7 @@ PYBIND11_MODULE(_se2_cuda,module) {
       .def(py::init<Costmap,int>(),py::arg("costmap"),py::arg("device_id")=0)
       .def_property_readonly("device_id",&CudaSeedPlanner::deviceId)
       .def_property_readonly("device_name",&CudaSeedPlanner::deviceName)
+      .def("update_costmap", &CudaSeedPlanner::updateCostmap, py::arg("costmap"), py::call_guard<py::gil_scoped_release>())
       .def("plan",&CudaSeedPlanner::plan,py::arg("request"),py::arg("config")=CudaSeedConfig{},
            py::arg("cancellation")=nullptr,py::call_guard<py::gil_scoped_release>());
 }

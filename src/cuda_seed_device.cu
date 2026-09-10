@@ -219,7 +219,7 @@ class DeviceBatch::Impl {
     try {
       checked(cudaEventCreate(&begin),"cudaEventCreate");
       checked(cudaEventCreate(&end),"cudaEventCreate");
-      cells.resize(source.cells().size());
+      cells.resize(4'194'304);
       cells.upload(source.cells().data(),source.cells().size(),stream);
       checked(cudaStreamSynchronize(stream),"costmap upload");
       map={cells.data,static_cast<int>(source.width()),static_cast<int>(source.height()),
@@ -284,6 +284,31 @@ DeviceBatch::DeviceBatch(const Costmap& map,int device) {
   impl_=std::make_unique<Impl>(map,device);
 }
 DeviceBatch::~DeviceBatch()=default;
+
+void DeviceBatch::updateCostmap(const Costmap& previous, const Costmap& next) {
+  if(next.width()>4096 || next.height()>4096 || next.cells().size()>4'194'304)
+    throw std::invalid_argument("CUDA costmap exceeds supported bounds");
+  DeviceScope scope(impl_->device);
+  const bool same_grid=previous.width()==next.width() && previous.height()==next.height()
+      && previous.resolution()==next.resolution() && previous.originX()==next.originX()
+      && previous.originY()==next.originY();
+  if(same_grid) {
+    const auto& old=previous.cells(); const auto& cells=next.cells();
+    for(std::size_t i=0;i<cells.size();) {
+      if(old[i]==cells[i]) { ++i; continue; }
+      const auto first=i++;
+      while(i<cells.size() && old[i]!=cells[i]) ++i;
+      checked(cudaMemcpyAsync(impl_->cells.data+first,cells.data()+first,i-first,
+                              cudaMemcpyHostToDevice,impl_->stream),"costmap patch upload");
+    }
+  } else {
+    impl_->clearGraph();
+    impl_->cells.upload(next.cells().data(),next.cells().size(),impl_->stream);
+    impl_->map={impl_->cells.data,static_cast<int>(next.width()),static_cast<int>(next.height()),
+                next.resolution(),next.originX(),next.originY(),false,0.0};
+  }
+  checked(cudaStreamSynchronize(impl_->stream),"costmap patch completion");
+}
 
 void DeviceBatch::prepare(const Footprint& footprint,int seeds,int samples,bool unknown,bool graph,double margin,int segment_stride) {
   const auto errors=validateFootprint(footprint);

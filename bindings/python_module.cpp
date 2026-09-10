@@ -257,6 +257,7 @@ PYBIND11_MODULE(_se2_planner, module) {
             cells, resolution, origin_x, origin_y));
       }), py::arg("cells"), py::arg("resolution"), py::arg("origin_x"),
           py::arg("origin_y"))
+      .def("update_costmap", &HybridAStar::updateCostmap, py::arg("costmap"), py::call_guard<py::gil_scoped_release>())
       .def("plan", &HybridAStar::plan, py::arg("request"), py::arg("config"),
            py::arg("cancellation") = nullptr,
            py::call_guard<py::gil_scoped_release>());

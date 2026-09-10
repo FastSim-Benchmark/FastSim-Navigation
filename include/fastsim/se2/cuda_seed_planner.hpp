@@ -66,12 +66,14 @@ struct CudaSeedResult : PlannerResult {
 };
 
 // Requires a CUDA build (enabled by default). Construction selects a device,
-// creates a private stream, and uploads the immutable costmap once. CUDA errors
+// creates a private stream, and uploads the initial costmap. CUDA errors
 // are exceptions, never an implicit CPU fallback. Calls on one instance serialize.
 class CudaSeedPlanner {
  public:
   explicit CudaSeedPlanner(Costmap costmap, int device_id = 0);
   ~CudaSeedPlanner();
+  // Preserve planner/stream buffers; upload only changed cells for a stable grid.
+  void updateCostmap(Costmap costmap);
   CudaSeedPlanner(const CudaSeedPlanner&) = delete;
   CudaSeedPlanner& operator=(const CudaSeedPlanner&) = delete;
 

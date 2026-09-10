@@ -200,6 +200,7 @@ class CudaSeedPlanner::Impl {
  public:
   Impl(Costmap source,int device): map(std::move(source)),batch(map,device) {}
   Costmap map;
+  bool poisoned{false};
   mutable cuda_detail::DeviceBatch batch;
   mutable std::timed_mutex mutex;
   mutable std::unique_ptr<cuda_detail::SystematicSearch> search;
@@ -209,6 +210,21 @@ CudaSeedPlanner::CudaSeedPlanner(Costmap map,int device): impl_(std::make_unique
 CudaSeedPlanner::~CudaSeedPlanner()=default;
 std::string CudaSeedPlanner::deviceName() const { return impl_->batch.name(); }
 int CudaSeedPlanner::deviceId() const noexcept { return impl_->batch.device(); }
+
+void CudaSeedPlanner::updateCostmap(Costmap map) {
+  std::lock_guard<std::timed_mutex> lock(impl_->mutex);
+  const auto& old=impl_->map;
+  if(old.width()==map.width() && old.height()==map.height() && old.resolution()==map.resolution()
+      && old.originX()==map.originX() && old.originY()==map.originY() && old.cells()==map.cells()) return;
+  if(map.width()>4096 || map.height()>4096 || map.cells().size()>4'194'304)
+    throw std::invalid_argument("CUDA costmap exceeds supported bounds");
+  if(impl_->poisoned) throw std::runtime_error("navigation workspace failed during a prior update");
+  try { impl_->batch.updateCostmap(old,map); }
+  catch(...) { impl_->poisoned=true; throw; }
+  impl_->map=std::move(map);
+  // A changed obstacle can invalidate route guides even with the same goal revision.
+  impl_->search.reset();
+}
 
 CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedConfig& config,
                                     const CancellationToken* cancellation) const {
@@ -243,6 +259,7 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   if(stopped()) return terminal();
   std::unique_lock<std::timed_mutex> lock(impl_->mutex,std::defer_lock);
   if(!lock.try_lock_until(deadline)||stopped()) return terminal();
+  if(impl_->poisoned) throw std::runtime_error("navigation workspace failed during a prior update");
   const auto& map=impl_->map;
   GridIndex cell;
   if(!map.worldToMap(request.start.x,request.start.y,cell)) return finish(PlannerStatus::START_OUT_OF_BOUNDS,"start is outside costmap");

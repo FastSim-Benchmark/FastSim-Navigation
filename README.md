@@ -201,6 +201,14 @@ se2.save_plan_svg(costmap, request, result, "plan.svg")
 
 The Python API also provides `cells_array`, CSV/PGM loading, collision checking, inflation, kinematic interpolation, smoothing, cancellation, status names, and SVG string rendering.
 
+Reuse a planner with `planner.update_costmap(next_costmap)` (C++:
+`updateCostmap`). With unchanged grid coordinates, only changed contiguous cell
+ranges are uploaded; an identical map does no device update. A changed grid frame
+requires a full upload, while retaining the planner and its stream. Grid storage
+is reserved for up to 4,194,304 cells, with at most 4096 cells on either axis.
+Changed maps invalidate route heuristics. Invalid dimensions are rejected before
+mutation; a CUDA update failure makes the planner unusable and requires disposal.
+
 ## Tests and example
 
 CUDA is enabled by default. `HybridAStar` keeps the established public name and

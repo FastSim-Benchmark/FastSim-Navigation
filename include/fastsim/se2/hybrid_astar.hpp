@@ -28,6 +28,8 @@ class HybridAStar {
  public:
   explicit HybridAStar(Costmap costmap);
   ~HybridAStar();
+  // Preserve planner/stream buffers; upload only changed cells for a stable grid.
+  void updateCostmap(Costmap costmap);
   PlannerResult plan(const PlanRequest& request, const PlannerConfig& config,
                      const CancellationToken* cancellation = nullptr) const;
 

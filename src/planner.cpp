@@ -25,6 +25,15 @@ class HybridAStar::Impl {
 HybridAStar::HybridAStar(Costmap map) : impl_(std::make_unique<Impl>(std::move(map))) {}
 HybridAStar::~HybridAStar() = default;
 
+void HybridAStar::updateCostmap(Costmap map) {
+#ifdef FASTSIM_SE2_HAS_CUDA
+  impl_->planner.updateCostmap(std::move(map));
+#else
+  (void)map;
+  throw std::runtime_error("CUDA navigation is unavailable in this utilities-only build");
+#endif
+}
+
 PlannerResult HybridAStar::plan(const PlanRequest& request, const PlannerConfig& config,
                                const CancellationToken* cancellation) const {
 #ifdef FASTSIM_SE2_HAS_CUDA
