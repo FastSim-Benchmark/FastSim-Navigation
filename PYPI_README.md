@@ -1,6 +1,6 @@
 # fastsim-navigation
 
-Source version 0.1.5 retains analytic straight, circular-arc and rotation
+Source version 0.1.6 retains analytic straight, circular-arc and rotation
 primitives in `PlannerResult.segments` for curvature-aware trajectory timing.
 See the repository's analytic-segment contract for the required sampling bound
 and the position-playback collision envelope. Existing native consumers must
