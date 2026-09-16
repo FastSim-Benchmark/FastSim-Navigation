@@ -65,7 +65,7 @@ class SystematicSearch::Impl {
   explicit Impl(const Costmap& source): map(source) {}
   const Costmap& map;
   std::unique_ptr<ObstacleHeuristic> heuristic;
-  GridIndex goal{};
+  std::vector<GridIndex> goals;
   bool unknown{false};
   double penalty{0.0};
 };
@@ -85,20 +85,26 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
   auto interrupted=[&] { return finish(PlannerStatus::TIMEOUT,"systematic CUDA search interrupted"); };
   if(stopped()) return interrupted();
   const auto& map=impl_->map;
-  GridIndex target;
-  map.worldToMap(request.goal.x,request.goal.y,target);
-  const bool hit=config.cache_search_heuristic && impl_->heuristic && impl_->goal.x==target.x && impl_->goal.y==target.y &&
+  const auto targets=request.goals.empty()?std::vector<Pose2D>{request.goal}:request.goals;
+  std::vector<GridIndex> cells;
+  for(const auto target:targets) {
+    GridIndex cell;
+    map.worldToMap(target.x,target.y,cell); cells.push_back(cell);
+  }
+  const bool hit=config.cache_search_heuristic && impl_->heuristic &&
+      impl_->goals.size()==cells.size() && std::equal(cells.begin(),cells.end(),impl_->goals.begin(),
+        [](GridIndex a,GridIndex b){return a.x==b.x && a.y==b.y;}) &&
       impl_->unknown==config.allow_unknown && impl_->penalty==config.cost_penalty;
   result.cuda.search_heuristic_cache_hit=hit;
   const auto heuristic_started=Clock::now();
   if(!hit) {
-    auto field=std::make_unique<ObstacleHeuristic>(map,target,config.allow_unknown,config.cost_penalty,stopped);
+    auto field=std::make_unique<ObstacleHeuristic>(map,cells,config.allow_unknown,config.cost_penalty,stopped);
     if(!field->complete()) {
       result.diagnostics.obstacle_heuristic_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-heuristic_started).count();
       return interrupted();
     }
     impl_->heuristic=std::move(field);
-    impl_->goal=target; impl_->unknown=config.allow_unknown; impl_->penalty=config.cost_penalty;
+    impl_->goals=cells; impl_->unknown=config.allow_unknown; impl_->penalty=config.cost_penalty;
   }
   result.diagnostics.obstacle_heuristic_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-heuristic_started).count();
   result.diagnostics.obstacle_heuristic_cache_hit=hit;
@@ -129,8 +135,13 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
     const double field=impl_->heuristic->distance(cell.x,cell.y);
     // A point field only orders the frontier. Offset footprints need not contain
     // their reference point, so an infinite field must not prune those states.
-    return (std::isfinite(field)?field:distance(pose,request.goal))+
-        0.05*std::abs(normalizeYaw(pose.yaw-request.goal.yaw));
+    double geometric=std::numeric_limits<double>::infinity();
+    double heading=std::numeric_limits<double>::infinity();
+    for(const auto target:targets) {
+      geometric=std::min(geometric,distance(pose,target));
+      heading=std::min(heading,std::abs(normalizeYaw(pose.yaw-target.yaw)));
+    }
+    return (std::isfinite(field)?field:geometric)+0.05*heading;
   };
   std::vector<Node> nodes;
   // The configured ceiling must not force a large allocation on easy tasks.
@@ -146,7 +157,10 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
   CudaSeedConfig edge_config=config;
   edge_config.max_samples_per_seed=std::min<std::uint32_t>(256,config.max_samples_per_seed);
   trajectory::SeedBuilder builder(edge_config,radius,step);
-  const auto batch_size=config.search_batch_size;
+  const std::uint32_t edges_per_parent=(config.allow_reverse?8:4)+
+      (config.allow_in_place_rotation?2:0)+static_cast<std::uint32_t>(targets.size())*
+      (config.allow_reverse?2:1)*(config.allow_in_place_rotation?2:1);
+  const auto batch_size=std::max(config.search_batch_size,edges_per_parent);
   std::vector<Seed> seeds(batch_size);
   std::vector<Segment> segments(batch_size*stride);
   std::vector<Pending> pending(batch_size);
@@ -158,8 +172,6 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
   const double arc_length=std::min(length,config.minimum_turning_radius*kPi/4.0);
   const double rotation_step=2*kPi/config.search_angle_bins;
   const double connector_range=std::max(0.5,2*std::min(config.minimum_turning_radius,1.0));
-  const std::uint32_t edges_per_parent=(config.allow_reverse?8:4)+
-      (config.allow_in_place_rotation?2:0)+(config.allow_reverse?2:1)*(config.allow_in_place_rotation?2:1);
   bool work_limited=false,state_limited=false;
   while(!open.empty()) {
     if(stopped()) return interrupted();
@@ -205,10 +217,10 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
       }
       if(config.allow_in_place_rotation) for(double angle:{rotation_step,-rotation_step})
         stage(builder.primitive(parent.pose,0.0,0.0,angle,seeds[count],segments.data()+count*stride),false);
-      if(distance(parent.pose,request.goal)<=connector_range) {
+      for(const auto target:targets) if(distance(parent.pose,target)<=connector_range) {
         for(int reverse=0;reverse<=(config.allow_reverse?1:0);++reverse)
           for(int rotate=0;rotate<=(config.allow_in_place_rotation?1:0);++rotate)
-            stage(builder.build({parent.pose,request.goal},rotate,reverse,seeds[count],segments.data()+count*stride),true);
+            stage(builder.build({parent.pose,target},rotate,reverse,seeds[count],segments.data()+count*stride),true);
       }
     }
     if(!count) continue;
@@ -229,7 +241,7 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
           config.cost_penalty*seeds[i].length*checks[i].max_cost/252.0;
       goals.emplace_back(cost,i);
     }
-    std::sort(goals.begin(),goals.end());
+    if(targets.size()==1) std::sort(goals.begin(),goals.end());
     for(const auto& candidate:goals) {
       if(stopped()) return interrupted();
       const auto i=candidate.second,parent=pending[i].parent;

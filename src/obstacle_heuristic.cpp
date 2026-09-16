@@ -15,12 +15,21 @@ ObstacleHeuristic::ObstacleHeuristic(const Costmap& map, GridIndex goal,
 ObstacleHeuristic::ObstacleHeuristic(const Costmap& map, GridIndex goal,
                                      bool allow_unknown, double cost_penalty,
                                      const std::function<bool()>& stopped)
+    : ObstacleHeuristic(map,std::vector<GridIndex>{goal},allow_unknown,cost_penalty,stopped) {}
+
+ObstacleHeuristic::ObstacleHeuristic(const Costmap& map, const std::vector<GridIndex>& goals,
+                                     bool allow_unknown, double cost_penalty,
+                                     const std::function<bool()>& stopped)
     : width_(map.width()), height_(map.height()),
       distances_(width_ * height_, std::numeric_limits<double>::infinity()) {
-  if (!map.isInside(goal.x, goal.y)) throw std::out_of_range("heuristic goal outside map");
+  if (goals.empty()) throw std::invalid_argument("heuristic requires a goal");
   using Entry=std::tuple<double,std::size_t,std::size_t>;
   std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
-  distances_[goal.y*width_+goal.x]=0.0; queue.emplace(0.0,goal.y,goal.x);
+  for(const auto goal:goals) {
+    if (!map.isInside(goal.x, goal.y)) throw std::out_of_range("heuristic goal outside map");
+    if(distances_[goal.y*width_+goal.x]==0.0) continue;
+    distances_[goal.y*width_+goal.x]=0.0; queue.emplace(0.0,goal.y,goal.x);
+  }
   constexpr int offsets[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
   std::size_t expanded=0;
   while(!queue.empty()) {

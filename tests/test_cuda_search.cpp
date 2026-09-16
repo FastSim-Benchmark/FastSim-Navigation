@@ -74,6 +74,27 @@ int main() {
     CHECK(repeated.path[i].y==recovered.path[i].y);
     CHECK(repeated.path[i].yaw==recovered.path[i].yaw);
   }
+  // All goals share one multi-source field and frontier. The first candidate
+  // is in a disconnected free island; reaching the other must remain possible.
+  auto cells=map.cells();
+  for(int y=110;y<150;++y) for(int x=130;x<180;++x) cells[y*200+x]=0;
+  Costmap islands(200,160,0.05,0.0,0.0,std::move(cells));
+  CudaSeedPlanner goalset_planner(islands);
+  auto alternatives=request;
+  alternatives.goals={{7.5,6.5,0.0},request.goal};
+  const auto selected=goalset_planner.plan(alternatives,config);
+  valid(islands,request,selected);
+  CHECK(selected.goal_index==1);
+  CHECK(!selected.cuda.search_heuristic_cache_hit);
+  CHECK(goalset_planner.plan(alternatives,config).cuda.search_heuristic_cache_hit);
+  // Maximum GoalSet cardinality exercises bounded connector staging, including
+  // reverse/rotation variants exceeding a public 1024-seed batch.
+  alternatives.goals.assign(256,request.goal);
+  auto many_config=config; many_config.allow_reverse=true;
+  const auto many=goalset_planner.plan(alternatives,many_config);
+  CHECK(many.status==PlannerStatus::SUCCESS && many.goal_index==0);
+  CHECK(many.cuda.systematic_search_used);
+  CHECK(!CollisionChecker(islands,false).validatePath(many.path,request.footprint,0.005).collision);
   config.use_cuda_graph=false;
   const auto eager=planner.plan(request,config);
   valid(map,request,eager); CHECK(eager.cuda.graph_replays==0);
@@ -123,7 +144,7 @@ int main() {
   CHECK(std::find(moving.directions.begin(),moving.directions.end(),0)==moving.directions.end());
   config.allow_in_place_rotation=true;
 
-  std::vector<std::uint8_t> cells(160*200,0);
+  cells.assign(160*200,0);
   const int walls[]{40,70,100,130,160};
   for(int i=0;i<5;++i) for(int y=(i%2?0:30);y<(i%2?130:160);++y)
     for(int x=walls[i];x<walls[i]+2;++x) cells[y*200+x]=254;

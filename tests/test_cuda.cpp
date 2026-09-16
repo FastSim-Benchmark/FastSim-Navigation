@@ -63,10 +63,48 @@ void parity() {
     CHECK(device.graphReplayed()==graph);
   }
 }
+
+void goalsets() {
+  std::vector<std::uint8_t> cells(100*100,0);
+  for(int y=45;y<55;++y) for(int x=45;x<55;++x) cells[y*100+x]=254;
+  Costmap map(100,100,0.1,0.0,0.0,std::move(cells));
+  CudaSeedPlanner planner(map);
+  PlanRequest request;
+  request.start={1.0,1.0,0.0}; request.footprint=CircleFootprint{0.1};
+  request.goals={{-1.0,0.0,0.0},{5.0,5.0,0.0},{3.0,1.0,0.0}};
+  CudaSeedConfig config; config.max_planning_time_seconds=5.0;
+  auto result=planner.plan(request,config);
+  CHECK(result.status==PlannerStatus::SUCCESS && result.goal_index==2);
+  CHECK(result.path.back().x==3.0 && result.path.back().y==1.0);
+  CHECK(result.cuda.batches==1);
+  CHECK(!CollisionChecker(map,false).validatePath(result.path,request.footprint,0.005).collision);
+  // Both straight routes are feasible. GoalSet returns the first validated
+  // candidate, even when another candidate has a shorter path.
+  request.goals={{4.0,1.0,0.0},{2.0,1.0,0.0}};
+  result=planner.plan(request,config);
+  CHECK(result.status==PlannerStatus::SUCCESS && result.goal_index==0);
+  CHECK(result.path.back().x==4.0 && result.cuda.batches==1);
+  config.max_evaluated_samples=1;
+  result=planner.plan(request,config);
+  CHECK(result.status==PlannerStatus::MAX_NODES_EXCEEDED && result.goal_index==-1 && result.path.empty());
+  CHECK(result.diagnostics.expanded_nodes<=1);
+  config.max_evaluated_samples=20000000;
+  CancellationToken token; token.cancel();
+  result=planner.plan(request,config,&token);
+  CHECK(result.status==PlannerStatus::CANCELLED && result.goal_index==-1);
+  request.goals={{5,5,0},{-1,0,0}};
+  result=planner.plan(request,config);
+  CHECK(result.status==PlannerStatus::GOAL_IN_COLLISION && result.path.empty() && result.goal_index==-1);
+  request.goals.assign(257,Pose2D{2,1,0});
+  CHECK(planner.plan(request,config).status==PlannerStatus::INVALID_REQUEST);
+  request.goals={{2,1,std::numeric_limits<double>::quiet_NaN()}};
+  CHECK(planner.plan(request,config).status==PlannerStatus::INVALID_REQUEST);
+}
 }  // namespace
 
 int main() {
   parity();
+  goalsets();
   Costmap map(160,160,0.05,0.0,0.0,std::vector<std::uint8_t>(160*160,0));
   CudaSeedPlanner planner(map);
   std::cout<<"GPU: "<<planner.deviceName()<<'\n';

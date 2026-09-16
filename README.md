@@ -38,6 +38,31 @@ Both stages independently validate the final route on the CPU and return as soon
 as a candidate passes validation. The planner seeks a feasible path within its
 budget; it does not guarantee a globally optimal path or completeness.
 
+### GoalSet requests
+
+`PlanRequest.goals` accepts up to 256 world `(x, y, yaw)` poses. An empty vector
+preserves the existing `goal` field; a nonempty vector is the authoritative set.
+All goals share the map, deadline, work budget, seeds and systematic search. The
+obstacle heuristic is a multi-source distance field and the frontier can connect
+to any goal. This is one planning problem, not a loop of single-goal requests.
+
+The planner excludes colliding/out-of-map endpoints and returns the first fully
+validated candidate path. It does not keep searching for the cheapest goal.
+Nonfinite goals, more than 256 candidates, or no usable endpoints fail explicitly.
+`PlannerResult.goal_index` identifies the original request index, including when
+earlier endpoints were excluded; it is `0` for single-goal success and `-1` on
+failure. Successful paths end at that exact candidate (modulo yaw periodicity).
+
+```python
+request.goals = [Pose2D(2.0, 1.0, 0.0), Pose2D(2.0, 1.2, 0.1)]
+result = planner.plan(request, config)
+if result.status == PlannerStatus.SUCCESS:
+    selected_goal = request.goals[result.goal_index]
+```
+
+Both `HybridAStar` and `CudaSeedPlanner` expose this contract. Rebuild the native
+library and Python bindings together when upgrading an existing installation.
+
 `HybridAStar` is the historical C++ and Python API name. It now delegates to the
 same CUDA engine as `CudaSeedPlanner`; the original CPU Hybrid A* implementation
 has been removed. See [algorithm details and GPU setup](docs/cuda-seeds.md) and

@@ -168,6 +168,7 @@ PYBIND11_MODULE(_se2_planner, module) {
       .def(py::init<>())
       .def_readwrite("start", &PlanRequest::start)
       .def_readwrite("goal", &PlanRequest::goal)
+      .def_readwrite("goals", &PlanRequest::goals)
       .def_readwrite("footprint", &PlanRequest::footprint)
       .def_readwrite("map_revision", &PlanRequest::map_revision)
       .def_readwrite("goal_revision", &PlanRequest::goal_revision)
@@ -219,6 +220,7 @@ PYBIND11_MODULE(_se2_planner, module) {
       .def_readwrite("path", &PlannerResult::path)
       .def_readwrite("directions", &PlannerResult::directions)
       .def_readwrite("segments", &PlannerResult::segments)
+      .def_readwrite("goal_index", &PlannerResult::goal_index)
       .def_property_readonly("path_array", [](const PlannerResult& result) {
         py::array_t<double> array({result.path.size(), std::size_t{3}});
         auto values = array.mutable_unchecked<2>();

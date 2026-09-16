@@ -16,6 +16,9 @@ class ObstacleHeuristic {
   // fields must not be used or cached; the original constructor always completes.
   ObstacleHeuristic(const Costmap& costmap, GridIndex goal, bool allow_unknown,
                     double cost_penalty, const std::function<bool()>& stopped);
+  ObstacleHeuristic(const Costmap& costmap, const std::vector<GridIndex>& goals,
+                    bool allow_unknown, double cost_penalty,
+                    const std::function<bool()>& stopped = {});
   bool complete() const noexcept { return complete_; }
   double distance(std::size_t x, std::size_t y) const;
 

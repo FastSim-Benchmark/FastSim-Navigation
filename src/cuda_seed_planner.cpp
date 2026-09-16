@@ -234,7 +234,9 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   result.robot_revision=request.robot_revision; result.cuda.device_id=deviceId();
   auto finish=[&](PlannerStatus status,const std::string& message) {
     result.status=status; result.message=message; result.diagnostics.total_time_ms=milliseconds(started);
-    if(status!=PlannerStatus::SUCCESS) { result.path.clear(); result.directions.clear(); result.segments.clear(); }
+    if(status!=PlannerStatus::SUCCESS) {
+      result.path.clear(); result.directions.clear(); result.segments.clear(); result.goal_index=-1;
+    }
     result.diagnostics.search_time_ms=result.cuda.seed_generation_time_ms+result.cuda.gpu_time_ms+
         result.cuda.systematic_search_time_ms-result.cuda.search_gpu_time_ms;
     // GPU event timing includes trajectory rollout and footprint collision kernels.
@@ -247,7 +249,11 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
     return finish(PlannerStatus::INVALID_REQUEST,"CUDA footprint exceeds 1024 components or 100000 vertices");
   const auto footprint_errors=validateFootprint(request.footprint);
   if(!footprint_errors.empty()) return finish(PlannerStatus::INVALID_REQUEST,footprint_errors.front());
-  if(!finite(request.start)||!finite(request.goal)) return finish(PlannerStatus::INVALID_REQUEST,"start and goal must be finite");
+  if(request.goals.size()>256) return finish(PlannerStatus::INVALID_REQUEST,"goalset exceeds 256 candidates");
+  const auto authored_goals=request.goals.empty()?std::vector<Pose2D>{request.goal}:request.goals;
+  if(!finite(request.start) ||
+     std::any_of(authored_goals.begin(),authored_goals.end(),[](Pose2D goal){return !finite(goal);}))
+    return finish(PlannerStatus::INVALID_REQUEST,"start and 1..256 goals must be finite");
   const double radius=footprintRadius(request.footprint);
   if(!std::isfinite(radius)) return finish(PlannerStatus::INVALID_REQUEST,"footprint radius must be finite");
   const auto deadline=started+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(config.max_planning_time_seconds));
@@ -263,16 +269,36 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   const auto& map=impl_->map;
   GridIndex cell;
   if(!map.worldToMap(request.start.x,request.start.y,cell)) return finish(PlannerStatus::START_OUT_OF_BOUNDS,"start is outside costmap");
-  if(!map.worldToMap(request.goal.x,request.goal.y,cell)) return finish(PlannerStatus::GOAL_OUT_OF_BOUNDS,"goal is outside costmap");
   CollisionChecker checker(map,config.allow_unknown);
   if(checker.checkValidated(request.start,request.footprint).collision) return finish(PlannerStatus::START_IN_COLLISION,"start footprint is in collision");
-  if(checker.checkValidated(request.goal,request.footprint).collision) return finish(PlannerStatus::GOAL_IN_COLLISION,"goal footprint is in collision");
+  PlanRequest effective=request;
+  effective.goals.clear();
+  std::vector<std::int32_t> goal_indices;
+  bool any_inside=false;
+  for(std::size_t index=0;index<authored_goals.size();++index) {
+    if(stopped()) return terminal();
+    const auto goal=authored_goals[index];
+    if(!map.worldToMap(goal.x,goal.y,cell)) continue;
+    any_inside=true;
+    if(checker.checkValidated(goal,request.footprint).collision) continue;
+    effective.goals.push_back(goal); goal_indices.push_back(static_cast<std::int32_t>(index));
+  }
+  if(effective.goals.empty())
+    return finish(any_inside?PlannerStatus::GOAL_IN_COLLISION:PlannerStatus::GOAL_OUT_OF_BOUNDS,
+                  "no goal has a collision-free footprint inside the costmap");
+  effective.goal=effective.goals.front();
   const double step=std::min({config.collision_check_step,config.path_output_spacing,map.resolution()*0.5});
   const auto accept=[&](std::vector<Pose2D> path,double rotation,std::vector<PathSegment> curves) {
+      if(path.empty()) return false;
+      const auto selected=std::find_if(effective.goals.begin(),effective.goals.end(),[&](Pose2D goal) {
+        return distance(path.back(),goal)<=1e-6 && std::abs(normalizeYaw(path.back().yaw-goal.yaw))<=1e-6;
+      });
+      if(selected==effective.goals.end()) return false;
       const auto validation=Clock::now();
       const bool valid=motionValid(path,config)&&!checker.validatePath(path,request.footprint,step).collision;
       result.cuda.validation_time_ms+=milliseconds(validation);
       if(stopped()||!valid) return false;
+      result.goal_index=goal_indices[static_cast<std::size_t>(selected-effective.goals.begin())];
       result.path=std::move(path);
       result.segments=std::move(curves);
       result.diagnostics.path_length=0.0;
@@ -305,12 +331,11 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   if(stopped()) return terminal();
   SeedBuilder builder(config,radius,step);
   Random random(config.random_seed);
-  std::vector<Pose2D> guide;
+  std::vector<std::vector<Pose2D>> guides(effective.goals.size());
+  std::vector<bool> guide_ready(effective.goals.size(),false);
   std::vector<Seed> seeds(config.seeds_per_batch);
   std::vector<Segment> segments(config.seeds_per_batch*cuda_detail::kMaxSegments);
-  const auto from=request.start,to=request.goal;
-  const double heading=std::atan2(to.y-from.y,to.x-from.x);
-  const double span=std::max(1.0,distance(from,to));
+  const auto from=request.start;
   // A larger overall budget should extend frontier exploration, not keep
   // resampling complete routes for a proportional fraction of twenty seconds.
   const auto seed_deadline=started+std::chrono::duration_cast<Clock::duration>(
@@ -323,12 +348,22 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
     if(config.enable_systematic_search && batch>0 &&
        (Clock::now()>=seed_deadline || sample_budget_limited)) break;
     const auto generation=Clock::now();
-    if(batch==1) guide=guidePath(map,from,to,config.allow_unknown,stopped);
     for(std::uint32_t i=0;i<config.seeds_per_batch;++i) {
       if(stopped()) return terminal();
+      const auto sequence=static_cast<std::uint64_t>(batch)*config.seeds_per_batch+i;
+      const auto goal_index=sequence%effective.goals.size();
+      const auto to=effective.goals[goal_index];
+      const double heading=std::atan2(to.y-from.y,to.x-from.x);
+      const double span=std::max(1.0,distance(from,to));
+      auto& guide=guides[goal_index];
+      if(batch>0 && !guide_ready[goal_index]) {
+        guide=guidePath(map,from,to,config.allow_unknown,stopped); guide_ready[goal_index]=true;
+      }
       const auto curved=config.allow_in_place_rotation?config.seeds_per_batch*3/4:config.seeds_per_batch;
-      const bool rotation=i>=curved;
-      const auto local=rotation?i-curved:i;
+      const bool multi=authored_goals.size()>1;
+      const auto variant=sequence/effective.goals.size();
+      const bool rotation=config.allow_in_place_rotation && (multi?variant%4>=2:i>=curved);
+      const auto local=multi?(variant/4*2+variant%2):(rotation?i-curved:i);
       const bool reverse=config.allow_reverse&&(local%4==1);
       std::vector<Pose2D> points{from};
       if(batch>0 && guide.size()>2 && local<config.seeds_per_batch/2) {
@@ -402,7 +437,7 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       }
     }
     if(stopped()) return terminal();
-    std::sort(candidates.begin(),candidates.end());
+    if(authored_goals.size()==1) std::sort(candidates.begin(),candidates.end());
     for(const auto& [score,index]:candidates) {
       (void)score;
       if(stopped()) return terminal();
@@ -417,7 +452,7 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   if(config.enable_systematic_search) {
     if(stopped()) return terminal();
     if(!impl_->search) impl_->search=std::make_unique<cuda_detail::SystematicSearch>(map);
-    const auto outcome=impl_->search->run(impl_->batch,request,config,radius,step,result,stopped,accept);
+    const auto outcome=impl_->search->run(impl_->batch,effective,config,radius,step,result,stopped,accept);
     if(stopped()) return terminal();
     return finish(outcome.status,outcome.message);
   }

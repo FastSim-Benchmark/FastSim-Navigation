@@ -229,7 +229,8 @@ void saveResultJson(const PlannerResult& result, const std::string& path) {
          << "\",\n  \"message\": \"" << jsonEscape(result.message)
          << "\",\n  \"revisions\": {\"map\": " << result.map_revision
          << ", \"goal\": " << result.goal_revision << ", \"robot\": "
-         << result.robot_revision << "},\n  \"diagnostics\": {"
+         << result.robot_revision << "},\n  \"goal_index\": " << result.goal_index
+         << ",\n  \"diagnostics\": {"
          << "\"obstacle_heuristic_cache_hit\": "
          << (d.obstacle_heuristic_cache_hit ? "true" : "false")
          << ", \"total_time_ms\": " << d.total_time_ms

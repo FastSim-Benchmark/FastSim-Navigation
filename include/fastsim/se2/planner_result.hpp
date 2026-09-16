@@ -64,6 +64,8 @@ struct PlannerResult {
   std::uint64_t goal_revision{0};
   std::uint64_t robot_revision{0};
   std::vector<PathSegment> segments;
+  // Original request.goals index, or 0 for a single goal; -1 on failure.
+  std::int32_t goal_index{-1};
 
   bool matchesRevisions(std::uint64_t current_map_revision,
                         std::uint64_t current_goal_revision,

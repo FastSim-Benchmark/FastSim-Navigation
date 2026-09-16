@@ -315,7 +315,9 @@ void DeviceBatch::prepare(const Footprint& footprint,int seeds,int samples,bool 
   if(!errors.empty()) throw std::invalid_argument(errors.front());
   if(segment_stride<1 || segment_stride>kMaxSegments)
     throw std::invalid_argument("invalid CUDA segment stride");
-  if(seeds<1 || seeds>1024 || samples<2 || samples>16384)
+  // Systematic search can stage 256 goal connectors (four variants each)
+  // plus ten local primitives for one parent. Public seed batches stay <=1024.
+  if(seeds<1 || seeds>2048 || samples<2 || samples>16384)
     throw std::invalid_argument("CUDA batch shape exceeds supported bounds");
   if(!std::isfinite(margin)||margin<0.0) throw std::invalid_argument("invalid CUDA sweep margin");
   DeviceScope scope(impl_->device);
