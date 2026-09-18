@@ -8,7 +8,7 @@ backend-path = ["."]
 
 [project]
 name = "fastsim-navigation"
-version = "0.1.6"
+version = "0.1.7"
 description = "C++17/CUDA SE(2) navigation with batched trajectory seeds and systematic search"
 readme = "PYPI_README.md"
 requires-python = ">=3.12,<3.13"
@@ -49,4 +49,4 @@ cmake.args = [
 [tool.cibuildwheel]
 build = "cp312-*"
 skip = "*-musllinux_*"
-test-command = "python -c 'import fastsim_navigation as n; assert n.__version__ == \"0.1.6\"'"
+test-command = "python -c 'import fastsim_navigation as n; assert n.__version__ == \"0.1.7\"'"

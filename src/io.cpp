@@ -246,6 +246,11 @@ void saveResultJson(const PlannerResult& result, const std::string& path) {
          << ", \"expanded_nodes\": " << d.expanded_nodes
          << ", \"generated_nodes\": " << d.generated_nodes
          << ", \"collision_checks\": " << d.collision_checks
+         << ", \"continuity_blends\": " << d.continuity_blends
+         << ", \"continuity_stops\": " << d.continuity_stops
+         << ", \"continuity_collision_rejections\": " << d.continuity_collision_rejections
+         << ", \"continuity_geometry_rejections\": " << d.continuity_geometry_rejections
+         << ", \"continuity_budget_exhausted\": " << (d.continuity_budget_exhausted ? "true" : "false")
          << ", \"path_length\": " << d.path_length
          << ", \"reverse_count\": " << d.reverse_count
          << ", \"direction_switch_count\": " << d.direction_switch_count
@@ -265,7 +270,12 @@ void saveResultJson(const PlannerResult& result, const std::string& path) {
     stream << "    {\"start\": [" << segment.start.x << ", " << segment.start.y
            << ", " << segment.start.yaw << "], \"length\": " << segment.length
            << ", \"curvature\": " << segment.curvature << ", \"rotation\": " << segment.rotation
-           << ", \"sample_count\": " << segment.sample_count << '}'
+           << ", \"sample_count\": " << segment.sample_count << ", \"control_points\": [";
+    for (std::size_t j=0;j<segment.control_points.size();++j) {
+      if(j) stream << ',';
+      stream << '[' << segment.control_points[j].x << ',' << segment.control_points[j].y << ']';
+    }
+    stream << "]}"
            << (index + 1 == result.segments.size() ? "\n" : ",\n");
   }
   stream << "  ]\n}\n";

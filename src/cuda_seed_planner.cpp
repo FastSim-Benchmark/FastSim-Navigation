@@ -1,3 +1,4 @@
+#include "continuous_path.hpp"
 #include "fastsim/se2/cuda_seed_planner.hpp"
 
 #include <algorithm>
@@ -298,6 +299,21 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       const bool valid=motionValid(path,config)&&!checker.validatePath(path,request.footprint,step).collision;
       result.cuda.validation_time_ms+=milliseconds(validation);
       if(stopped()||!valid) return false;
+      const auto smoothing_start=Clock::now();
+      // Optional work gets at most 50 ms and 10% of the remaining deadline.
+      const auto smoothing_end=smoothing_start+std::min(
+          std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(50)),
+          (deadline-smoothing_start)/10);
+      const auto continuity=preferContinuousPath(curves,path,checker,request.footprint,radius,step,
+          config.minimum_turning_radius,config.max_samples_per_seed,
+          [&]{return stopped()||Clock::now()>=smoothing_end;},config.prefer_continuous_motion);
+      path.back()=*selected;  // Preserve the exact accepted goal coordinates.
+      result.diagnostics.smoothing_time_ms=milliseconds(smoothing_start);
+      result.diagnostics.continuity_blends=continuity.blends;
+      result.diagnostics.continuity_stops=continuity.stops;
+      result.diagnostics.continuity_collision_rejections=continuity.collision_rejections;
+      result.diagnostics.continuity_geometry_rejections=continuity.geometry_rejections;
+      result.diagnostics.continuity_budget_exhausted=continuity.budget_exhausted;
       result.goal_index=goal_indices[static_cast<std::size_t>(selected-effective.goals.begin())];
       result.path=std::move(path);
       result.segments=std::move(curves);
@@ -319,7 +335,9 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       }
       if(result.directions.size()>1) result.directions.back()=result.directions[result.directions.size()-2];
       result.cuda.in_place_rotation_radians=rotation;
-      return !stopped();
+      // A route admitted before the deadline remains usable when optional
+      // refinement exhausts its budget. Explicit cancellation still wins.
+      return !(cancellation && cancellation->cancelled());
   };
   const auto upload=Clock::now();
   // Half a step covers an arbitrary point on the analytic curve relative to
@@ -453,7 +471,8 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
     if(stopped()) return terminal();
     if(!impl_->search) impl_->search=std::make_unique<cuda_detail::SystematicSearch>(map);
     const auto outcome=impl_->search->run(impl_->batch,effective,config,radius,step,result,stopped,accept);
-    if(stopped()) return terminal();
+    if((cancellation && cancellation->cancelled()) ||
+       (outcome.status!=PlannerStatus::SUCCESS && stopped())) return terminal();
     return finish(outcome.status,outcome.message);
   }
   if(sample_budget_limited)

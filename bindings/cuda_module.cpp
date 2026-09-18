@@ -13,6 +13,7 @@ PYBIND11_MODULE(_se2_cuda,module) {
       .def_readwrite("minimum_turning_radius",&CudaSeedConfig::minimum_turning_radius)
       .def_readwrite("allow_reverse",&CudaSeedConfig::allow_reverse)
       .def_readwrite("allow_in_place_rotation",&CudaSeedConfig::allow_in_place_rotation)
+      .def_readwrite("prefer_continuous_motion", &CudaSeedConfig::prefer_continuous_motion)
       .def_readwrite("allow_unknown",&CudaSeedConfig::allow_unknown)
       .def_readwrite("in_place_rotation_penalty",&CudaSeedConfig::in_place_rotation_penalty)
       .def_readwrite("reverse_penalty",&CudaSeedConfig::reverse_penalty)

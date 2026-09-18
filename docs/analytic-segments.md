@@ -62,7 +62,63 @@ Heading at a point alone does not define the interpolation between points.
 Nor does an arc's geometric continuity prove dynamic feasibility. A timing
 consumer must include curvature terms in acceleration and jerk. Equal-curvature
 primitives of the same travel direction may merge; a curvature jump changes yaw
-velocity at nonzero speed. Mission therefore stops at curvature changes,
-reversals, and rotation transitions while moving continuously through samples
-inside an arc. Curvature-continuous blending across such junctions would require
-new geometric planning, rather than a timing-only change.
+velocity at nonzero speed. Mission stops at remaining curvature discontinuities, reversals and rotation
+transitions. The planner-side refinement below can replace curvature junctions
+with independently admitted smooth geometry; timing alone does not change it.
+
+## Continuous-motion preference (0.1.7)
+
+`PlannerConfig.prefer_continuous_motion` and the corresponding `CudaSeedConfig`
+field default to `true`. After the existing search admits a route, a bounded
+planner-side refinement tries to remove translating curvature junctions. It
+retains the admitted route when refinement is unsuitable. Reversals and
+translation/rotation transitions remain stop junctions.
+
+The refinement trims adjoining primitives and inserts a degree-seven Cartesian
+Bezier curve matching position and the first three Cartesian derivatives with
+respect to signed parameter distance. Heading follows the tangent, including
+reverse travel; it is not interpolated independently. Thus pose geometry is C2
+at accepted joins, including yaw. Bernstein derivative hulls certify nonzero
+tangents, the minimum turning radius and the footprint sampling displacement.
+
+If the original maximum-curvature primitives cannot accept a blend, a single
+translating run may try direct Dubins alternatives at 1.4 and 1.8 times the
+minimum radius, capped at 1.25 times the retained parameter length. This bounded
+local preference is not a global continuous-curvature search and does not prove
+that a retained stop is unavoidable. Optional refinement receives at most 50 ms
+and 10% of the remaining planning deadline. Cancellation remains authoritative.
+
+`PathSegment.control_points` is empty for the original primitive types and holds
+eight world-frame `Point2D` values for a Bezier. For a Bezier, `length` is the
+signed **parameter span**, `curvature` and `rotation` are zero, and heading is the
+forward/reverse tangent unwrapped relative to `start.yaw`. The curve remains in
+that tangent hemisphere. `samplePathSegment(segment, progress)` in C++ and
+`segment.position(progress)` in Python evaluate every segment type. JSON retains
+the same information in `control_points`; CSV is still sampled output only.
+Rebuild C++ consumers and both Python extensions together: this changes the C++
+result layout. Mission requires Navigation >=0.1.7 for the extended contract.
+
+New geometry is checked against the original costmap and unknown-space policy.
+A circle is expanded by one swept sampling step; each polygon component is
+conservatively enclosed by its local bounding rectangle expanded by that step.
+Separate polygon components remain separate. This can retain more stops than an
+exact polygon offset in tight spaces, but never accepts geometry by shrinking the
+footprint. Wider-radius alternatives recheck their entire geometry, not only the
+blend. Existing admitted primitives keep their original collision envelope.
+
+A timing consumer may move across an accepted C2 join without emitting a frame
+exactly at the join, provided the sum of swept footprint distances over each
+frame interval stays within one admitted step. Mission enforces this through
+per-segment progress-rate limits. It shares nonzero junction velocities and zero
+scalar acceleration, uses each segment's own Ruckig limits, and applies one time
+scale to a whole continuous run. It therefore accelerates on long straights
+without inheriting the slowest blend's speed limit. It retains actual geometric
+stops and all velocity, acceleration and jerk constraints. Linear position-only
+playback and physical tracking error retain the limitations described above.
+
+Diagnostics expose `continuity_blends`, `continuity_stops`,
+`continuity_collision_rejections`, `continuity_geometry_rejections` and
+`continuity_budget_exhausted`. Rejection counts describe attempted refinements;
+they are not counts of infeasible goals. `smoothing_time_ms` measures optional
+refinement. Disable the preference explicitly for baseline comparisons; failed
+refinement never turns an already admitted route into `NO_PATH`.

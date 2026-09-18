@@ -16,7 +16,9 @@ Features include:
 - Standalone kinematics, heuristics, smoothing, and resampling utilities
 - A 20-second default deadline, bounded work, cancellation, and map/goal/robot revisions
 - Complete paths with per-pose directions, status, messages, and performance diagnostics
-- Analytic straight/arc/rotation segments retained for curvature-aware timing;
+- Continuous-motion preference with collision-checked Bezier transitions and
+  explicit retained stops when refinement is unsuitable
+- Analytic straight/arc/rotation/blend segments retained for curvature-aware timing;
   see [segment and playback contract](docs/analytic-segments.md)
 - C++, Python, and CLI interfaces
 - CSV and PGM map input, CSV and JSON path output, and SVG path rendering
@@ -34,8 +36,9 @@ The planner uses two stages under a shared time and work budget:
    maintains a position/heading frontier while CUDA checks candidate motion edges
    in batches. A validated goal connection reconstructs the route.
 
-Both stages independently validate the final route on the CPU and return as soon
-as a candidate passes validation. The planner seeks a feasible path within its
+Both stages independently validate the final route on the CPU. A bounded optional
+refinement prefers continuous motion while retaining the admitted route if
+refinement is unsuitable. The planner seeks a feasible path within its
 budget; it does not guarantee a globally optimal path or completeness.
 
 ### GoalSet requests
@@ -77,7 +80,8 @@ Python array constructors, and CLI calls now execute the CUDA seed engine.
 
 Default limits are 20 seconds, 20 million evaluated poses and one million search
 records. The planner returns immediately after the first fully validated route;
-these limits never require it to wait or continue improving a successful path.
+these limits never require it to exhaust its budget. Optional continuity
+refinement is capped at 50 ms and 10% of the remaining deadline.
 Search storage grows on demand and GPU batch buffers are reused.
 
 Use a source build for this development change. Previously published CPU wheels

@@ -61,12 +61,21 @@ class CudaBindingsTest(unittest.TestCase):
             self.assertGreater(segment.sample_count, 0)
             for i in range(segment.sample_count + 1):
                 t = i / segment.sample_count
-                angle = t * (segment.rotation or segment.length * segment.curvature)
-                half = angle / 2
-                travel = t * segment.length * (math.sin(half) / half if half else 1)
-                x = segment.start.x + travel * math.cos(segment.start.yaw + half)
-                y = segment.start.y + travel * math.sin(segment.start.yaw + half)
-                yaw = segment.start.yaw + angle
+                if segment.control_points:
+                    points = np.array([(p.x, p.y) for p in segment.control_points])
+                    weights = [math.comb(7, j) * t**j * (1-t)**(7-j) for j in range(8)]
+                    x, y = np.asarray(weights) @ points
+                    derivatives = 7 * np.diff(points, axis=0)
+                    weights = [math.comb(6, j) * t**j * (1-t)**(6-j) for j in range(7)]
+                    vx, vy = np.asarray(weights) @ derivatives
+                    yaw = math.atan2(vy, vx) + (math.pi if segment.length < 0 else 0)
+                else:
+                    angle = t * (segment.rotation or segment.length * segment.curvature)
+                    half = angle / 2
+                    travel = t * segment.length * (math.sin(half) / half if half else 1)
+                    x = segment.start.x + travel * math.cos(segment.start.yaw + half)
+                    y = segment.start.y + travel * math.sin(segment.start.yaw + half)
+                    yaw = segment.start.yaw + angle
                 actual = result.path_array[offset + i]
                 np.testing.assert_allclose(actual[:2], [x, y], atol=1e-10)
                 self.assertLess(abs(math.atan2(math.sin(actual[2] - yaw), math.cos(actual[2] - yaw))), 1e-10)

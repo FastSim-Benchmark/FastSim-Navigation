@@ -10,6 +10,7 @@ struct PlannerConfig {
   double minimum_turning_radius{0.4};
   bool allow_in_place_rotation{true};
   bool allow_reverse{false};
+  bool prefer_continuous_motion{true};
   // Search/smoothing utility parameters remain source-compatible. See
   // docs/cuda-seeds.md for their scope in the seed planner.
   std::uint32_t angle_bins{72};

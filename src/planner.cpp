@@ -53,6 +53,7 @@ PlannerResult HybridAStar::plan(const PlanRequest& request, const PlannerConfig&
   CudaSeedConfig settings;
   settings.minimum_turning_radius = config.minimum_turning_radius;
   settings.allow_in_place_rotation = config.allow_in_place_rotation;
+  settings.prefer_continuous_motion = config.prefer_continuous_motion;
   settings.allow_reverse = config.allow_reverse;
   settings.allow_unknown = config.allow_unknown;
   settings.collision_check_step = config.collision_check_step;

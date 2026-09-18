@@ -23,6 +23,11 @@ enum class PlannerStatus {
 };
 
 struct PlannerDiagnostics {
+  std::uint32_t continuity_blends{0};
+  std::uint32_t continuity_stops{0};
+  std::uint32_t continuity_collision_rejections{0};
+  std::uint32_t continuity_geometry_rejections{0};
+  bool continuity_budget_exhausted{false};
   bool obstacle_heuristic_cache_hit{false};
   double total_time_ms{0.0};
   double search_time_ms{0.0};
@@ -51,7 +56,12 @@ struct PathSegment {
   double curvature{0.0};
   double rotation{0.0};
   std::uint32_t sample_count{0};
+  // Optional degree-seven Cartesian Bezier in world coordinates.
+  // For a blend, length is signed parameter span, not geometric arc length.
+  std::vector<Point2D> control_points{};
 };
+
+Pose2D samplePathSegment(const PathSegment& segment, double progress);
 
 struct PlannerResult {
   PlannerStatus status{PlannerStatus::INTERNAL_ERROR};

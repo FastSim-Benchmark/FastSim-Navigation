@@ -137,6 +137,7 @@ PYBIND11_MODULE(_se2_planner, module) {
       .def(py::init<>())
       .def_readwrite("minimum_turning_radius", &PlannerConfig::minimum_turning_radius)
       .def_readwrite("allow_in_place_rotation", &PlannerConfig::allow_in_place_rotation)
+      .def_readwrite("prefer_continuous_motion", &PlannerConfig::prefer_continuous_motion)
       .def_readwrite("allow_reverse", &PlannerConfig::allow_reverse)
       .def_readwrite("angle_bins", &PlannerConfig::angle_bins)
       .def_readwrite("position_tolerance", &PlannerConfig::position_tolerance)
@@ -203,7 +204,12 @@ PYBIND11_MODULE(_se2_planner, module) {
       .def_readwrite("path_length", &PlannerDiagnostics::path_length)
       .def_readwrite("reverse_count", &PlannerDiagnostics::reverse_count)
       .def_readwrite("direction_switch_count", &PlannerDiagnostics::direction_switch_count)
-      .def_readwrite("in_place_rotation_count", &PlannerDiagnostics::in_place_rotation_count);
+      .def_readwrite("in_place_rotation_count", &PlannerDiagnostics::in_place_rotation_count)
+      .def_readwrite("continuity_blends", &PlannerDiagnostics::continuity_blends)
+      .def_readwrite("continuity_stops", &PlannerDiagnostics::continuity_stops)
+      .def_readwrite("continuity_collision_rejections", &PlannerDiagnostics::continuity_collision_rejections)
+      .def_readwrite("continuity_geometry_rejections", &PlannerDiagnostics::continuity_geometry_rejections)
+      .def_readwrite("continuity_budget_exhausted", &PlannerDiagnostics::continuity_budget_exhausted);
 
   py::class_<PathSegment>(module, "PathSegment")
       .def(py::init<>())
@@ -211,7 +217,9 @@ PYBIND11_MODULE(_se2_planner, module) {
       .def_readwrite("length", &PathSegment::length)
       .def_readwrite("curvature", &PathSegment::curvature)
       .def_readwrite("rotation", &PathSegment::rotation)
-      .def_readwrite("sample_count", &PathSegment::sample_count);
+      .def_readwrite("sample_count", &PathSegment::sample_count)
+      .def_readwrite("control_points", &PathSegment::control_points)
+      .def("position", &samplePathSegment);
 
   py::class_<PlannerResult>(module, "PlannerResult")
       .def(py::init<>())

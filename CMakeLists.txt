@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(fastsim_se2_planner VERSION 0.1.6 LANGUAGES CXX)
+project(fastsim_se2_planner VERSION 0.1.7 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -67,6 +67,7 @@ if(NOT TARGET OMPL::OMPL)
 endif()
 
 add_library(fastsim_se2_planner
+  src/continuous_path.cpp
   src/costmap.cpp
   src/collision_checker.cpp
   src/footprint.cpp
@@ -233,6 +234,11 @@ endif()
 
 if(FASTSIM_SE2_BUILD_TESTS)
   enable_testing()
+  add_executable(se2_continuity_tests tests/test_continuity.cpp)
+  target_include_directories(se2_continuity_tests PRIVATE src)
+  target_link_libraries(se2_continuity_tests PRIVATE fastsim_se2_planner)
+  fastsim_configure_runtime(se2_continuity_tests)
+  add_test(NAME se2_planner_continuity COMMAND se2_continuity_tests)
   add_executable(se2_planner_tests tests/test_core.cpp)
   target_link_libraries(se2_planner_tests PRIVATE fastsim_se2_planner)
   fastsim_configure_runtime(se2_planner_tests)

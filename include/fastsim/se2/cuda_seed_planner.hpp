@@ -13,6 +13,7 @@ namespace fastsim::se2 {
 struct CudaSeedConfig {
   double minimum_turning_radius{0.4};
   bool allow_reverse{false};
+  bool prefer_continuous_motion{true};
   bool allow_in_place_rotation{true};
   bool allow_unknown{false};
   double in_place_rotation_penalty{4.0};  // metres of score per radian
