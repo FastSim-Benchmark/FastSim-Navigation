@@ -93,8 +93,39 @@ void merge(CollisionResult& result, std::uint8_t cost, bool blocked) {
 }
 }  // namespace
 
+CollisionChecker::CollisionChecker(const Costmap& costmap, bool allow_unknown)
+    : costmap_(costmap), allow_unknown_(allow_unknown) {
+  const std::size_t stride = costmap_.width() + 1;
+  nonzero_cost_prefix_.assign(stride * (costmap_.height() + 1), 0);
+  const auto& cells = costmap_.cells();
+  for (std::size_t y = 0; y < costmap_.height(); ++y) {
+    std::size_t row_nonzero = 0;
+    for (std::size_t x = 0; x < costmap_.width(); ++x) {
+      row_nonzero += cells[y * costmap_.width() + x] != 0 ? 1 : 0;
+      nonzero_cost_prefix_[(y + 1) * stride + x + 1] =
+          nonzero_cost_prefix_[y * stride + x + 1] + row_nonzero;
+    }
+  }
+}
+
 bool CollisionChecker::blocked(std::uint8_t cost) const noexcept {
   return cost == kUnknown ? !allow_unknown_ : cost >= kLethal;
+}
+
+bool CollisionChecker::hasNonzeroCost(std::size_t min_x, std::size_t min_y,
+                                      std::size_t max_x,
+                                      std::size_t max_y) const noexcept {
+  const std::size_t stride = costmap_.width() + 1;
+  const std::size_t left = min_x;
+  const std::size_t top = min_y;
+  const std::size_t right = max_x + 1;
+  const std::size_t bottom = max_y + 1;
+  const std::size_t count =
+      nonzero_cost_prefix_[bottom * stride + right] +
+      nonzero_cost_prefix_[top * stride + left] -
+      nonzero_cost_prefix_[top * stride + right] -
+      nonzero_cost_prefix_[bottom * stride + left];
+  return count != 0;
 }
 
 CollisionResult CollisionChecker::check(const Pose2D& pose,
@@ -183,10 +214,19 @@ CollisionResult CollisionChecker::checkPolygon(
   const std::size_t iy0 = static_cast<std::size_t>(std::floor((min_y-origin_y)/costmap_.resolution()));
   const std::size_t ix1 = std::min(costmap_.width()-1, static_cast<std::size_t>(std::floor((max_x-origin_x)/costmap_.resolution())));
   const std::size_t iy1 = std::min(costmap_.height()-1, static_cast<std::size_t>(std::floor((max_y-origin_y)/costmap_.resolution())));
+  if (!hasNonzeroCost(ix0, iy0, ix1, iy1)) return result;
+  const auto& cells = costmap_.cells();
+  const std::size_t width = costmap_.width();
   for (std::size_t y=iy0; y<=iy1; ++y) for (std::size_t x=ix0; x<=ix1; ++x) {
+    const auto cost = cells[y * width + x];
+    // Free cells cannot affect either collision or maximum traversal cost.
+    // Reject them before the substantially more expensive exact polygon-cell
+    // intersection test. Non-zero cells still use the original exact test, so
+    // this broad phase does not alter collision semantics.
+    if (cost == 0) continue;
     const double x0=origin_x+x*costmap_.resolution(), y0=origin_y+y*costmap_.resolution();
     if (polygonIntersectsCell(world, x0, y0, x0+costmap_.resolution(), y0+costmap_.resolution())) {
-      const auto cost=costmap_.getCost(x,y); merge(result,cost,blocked(cost));
+      merge(result,cost,blocked(cost));
     }
   }
   return result;

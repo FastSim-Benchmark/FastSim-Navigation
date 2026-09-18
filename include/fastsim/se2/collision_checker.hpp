@@ -16,8 +16,7 @@ struct CollisionResult {
 
 class CollisionChecker {
  public:
-  explicit CollisionChecker(const Costmap& costmap, bool allow_unknown = false)
-      : costmap_(costmap), allow_unknown_(allow_unknown) {}
+  explicit CollisionChecker(const Costmap& costmap, bool allow_unknown = false);
 
   CollisionResult check(const Pose2D& pose, const Footprint& footprint) const;
   // Internal hot-path entry after the caller has validated the footprint once.
@@ -34,10 +33,13 @@ class CollisionChecker {
                                const PolygonFootprint& polygon) const;
   CollisionResult checkMultiPolygon(
       const Pose2D& pose, const MultiPolygonFootprint& multi_polygon) const;
+  bool hasNonzeroCost(std::size_t min_x, std::size_t min_y,
+                      std::size_t max_x, std::size_t max_y) const noexcept;
   bool blocked(std::uint8_t cost) const noexcept;
 
   const Costmap& costmap_;
   bool allow_unknown_;
+  std::vector<std::size_t> nonzero_cost_prefix_;
 };
 
 Costmap inflateCostmap(const Costmap& source, double inflation_radius,
