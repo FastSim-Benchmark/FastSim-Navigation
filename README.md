@@ -256,3 +256,19 @@ PYTHONPATH=build python -c "import _se2_planner; print(_se2_planner.__doc__)"
 ```
 
 The example writes `example_path.csv`, `example_result.json`, and `example_plan.svg` to the current directory. See `THIRD_PARTY_NOTICES.md` for third-party dependencies and design references.
+
+### Continuous yaw bounds
+
+`PlanRequest.yaw_bounds = (lower, upper)` optionally constrains continuous world
+heading lifted from `start.yaw`, in radians. Goal headings remain modulo `2*pi`;
+any equivalent goal heading inside the interval is eligible. Infinite endpoints
+support one-sided bounds. NaN, reversed intervals and out-of-range starts are
+invalid requests. Omitting the interval preserves the existing SE(2) contract.
+
+Seeds, search edges, goal connectors and final analytic segments obey the
+interval. Search retains distinct full-turn windings. Bounded requests retain
+the collision-validated straight/arc/rotation route without optional Bezier
+refinement, whose interior heading extrema are not yet certified. The usual
+collision, deadline and work limits still apply. A bounded request may therefore
+fail within its budget even when an unbounded route exists. Rebuild the Python
+bindings when adopting this request field.

@@ -15,6 +15,7 @@
 
 #include "cuda_seed_device.hpp"
 #include "cuda_trajectory.hpp"
+#include "yaw_bounds.hpp"
 #include "cuda_systematic_search.hpp"
 
 namespace fastsim::se2 {
@@ -255,6 +256,12 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   if(!finite(request.start) ||
      std::any_of(authored_goals.begin(),authored_goals.end(),[](Pose2D goal){return !finite(goal);}))
     return finish(PlannerStatus::INVALID_REQUEST,"start and 1..256 goals must be finite");
+  if(request.yaw_bounds) {
+    const auto bounds=*request.yaw_bounds;
+    if(std::isnan(bounds[0]) || std::isnan(bounds[1]) || bounds[0]>bounds[1] ||
+       !cuda_detail::withinYawBounds(request,request.start.yaw))
+      return finish(PlannerStatus::INVALID_REQUEST,"invalid yaw bounds or start yaw outside bounds");
+  }
   const double radius=footprintRadius(request.footprint);
   if(!std::isfinite(radius)) return finish(PlannerStatus::INVALID_REQUEST,"footprint radius must be finite");
   const auto deadline=started+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(config.max_planning_time_seconds));
@@ -291,6 +298,9 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   const double step=std::min({config.collision_check_step,config.path_output_spacing,map.resolution()*0.5});
   const auto accept=[&](std::vector<Pose2D> path,double rotation,std::vector<PathSegment> curves) {
       if(path.empty()) return false;
+      double end_yaw;
+      if(request.yaw_bounds && !cuda_detail::boundedYawSegments(request,request.start.yaw,
+          curves.data(),static_cast<int>(curves.size()),end_yaw)) return false;
       const auto selected=std::find_if(effective.goals.begin(),effective.goals.end(),[&](Pose2D goal) {
         return distance(path.back(),goal)<=1e-6 && std::abs(normalizeYaw(path.back().yaw-goal.yaw))<=1e-6;
       });
@@ -306,7 +316,10 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
           (deadline-smoothing_start)/10);
       const auto continuity=preferContinuousPath(curves,path,checker,request.footprint,radius,step,
           config.minimum_turning_radius,config.max_samples_per_seed,
-          [&]{return stopped()||Clock::now()>=smoothing_end;},config.prefer_continuous_motion);
+          [&]{return stopped()||Clock::now()>=smoothing_end;},
+          config.prefer_continuous_motion && !request.yaw_bounds);
+      // Bounded requests retain the certified analytic route: Bezier heading
+      // extrema are not certified by the optional continuity refiner.
       path.back()=*selected;  // Preserve the exact accepted goal coordinates.
       result.diagnostics.smoothing_time_ms=milliseconds(smoothing_start);
       result.diagnostics.continuity_blends=continuity.blends;
@@ -423,6 +436,9 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       if(!builder.build(points,rotation,reverse,seeds[i],segments.data()+i*cuda_detail::kMaxSegments)) {
         seeds[i]={}; ++result.cuda.oversized_seeds;
       }
+      double end_yaw;
+      if(request.yaw_bounds && !cuda_detail::boundedYawSegments(request,request.start.yaw,
+          segments.data()+i*cuda_detail::kMaxSegments,seeds[i].segment_count,end_yaw)) seeds[i]={};
     }
     result.cuda.seed_generation_time_ms+=milliseconds(generation);
     if(stopped()) return terminal();

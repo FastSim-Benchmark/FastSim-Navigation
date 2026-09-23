@@ -11,13 +11,25 @@
 
 #include "fastsim/se2/obstacle_heuristic.hpp"
 #include "cuda_trajectory.hpp"
+#include "yaw_bounds.hpp"
 
 namespace fastsim::se2::cuda_detail {
 namespace {
 using Clock=std::chrono::steady_clock;
 constexpr double kPi=3.14159265358979323846;
 constexpr auto absent=std::numeric_limits<std::uint32_t>::max();
-constexpr auto no_key=std::numeric_limits<std::uint64_t>::max();
+struct SearchKey {
+  std::uint64_t cell;
+  std::int64_t winding;
+  bool operator==(const SearchKey& other) const { return cell==other.cell && winding==other.winding; }
+  bool operator!=(const SearchKey& other) const { return !(*this==other); }
+};
+struct KeyHash {
+  std::size_t operator()(SearchKey key) const {
+    return std::hash<std::uint64_t>{}(key.cell) ^ (std::hash<std::int64_t>{}(key.winding)*0x9e3779b97f4a7c15ULL);
+  }
+};
+constexpr SearchKey no_key{std::numeric_limits<std::uint64_t>::max(),0};
 constexpr int stride=3;
 
 double distance(Pose2D a,Pose2D b) { return std::hypot(a.x-b.x,a.y-b.y); }
@@ -51,13 +63,14 @@ struct Node {
   Pose2D pose;
   double cost{0.0};
   double rotation{0.0};
-  std::uint64_t key{no_key};
+  double yaw_delta{0.0};
+  SearchKey key{no_key};
   std::uint32_t parent{absent};
   std::uint32_t samples{1};
   Segment incoming{};
   bool expanded{false};
 };
-struct Pending { std::uint32_t parent{absent}; std::uint64_t key{no_key}; bool goal{false}; };
+struct Pending { std::uint32_t parent{absent}; SearchKey key{no_key}; bool goal{false}; double yaw_delta{0.0}; };
 }  // namespace
 
 class SystematicSearch::Impl {
@@ -118,16 +131,19 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
   const double width=std::ceil(map.width()*map.resolution()/xy);
   const double height=std::ceil(map.height()*map.resolution()/xy);
   if(!std::isfinite(width*height) || width<1.0 || height<1.0 ||
-     width*height*config.search_angle_bins>=static_cast<double>(no_key))
+     width*height*config.search_angle_bins>=static_cast<double>(no_key.cell))
     return finish(PlannerStatus::INVALID_REQUEST,"systematic search discretization exceeds index capacity");
   const auto nx=static_cast<std::uint64_t>(width),ny=static_cast<std::uint64_t>(height);
-  auto key=[&](Pose2D pose) {
+  auto key=[&](Pose2D pose,double yaw_delta) {
     GridIndex cell;
     if(!map.worldToMap(pose.x,pose.y,cell)) return no_key;
     const auto x=std::min(nx-1,static_cast<std::uint64_t>(std::floor((pose.x-map.originX())/xy)));
     const auto y=std::min(ny-1,static_cast<std::uint64_t>(std::floor((pose.y-map.originY())/xy)));
     const auto yaw=static_cast<std::uint64_t>(std::floor((normalizeYaw(pose.yaw)+kPi)*config.search_angle_bins/(2*kPi)))%config.search_angle_bins;
-    return (y*nx+x)*config.search_angle_bins+yaw;
+    // A bounded joint cannot merge states separated by a full physical turn.
+    const auto winding=request.yaw_bounds?static_cast<std::int64_t>(
+        std::floor((normalizeYaw(request.start.yaw)+yaw_delta+kPi)/(2*kPi))):0;
+    return SearchKey{(y*nx+x)*config.search_angle_bins+yaw,winding};
   };
   auto heuristic=[&](Pose2D pose) {
     GridIndex cell;
@@ -146,11 +162,11 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
   std::vector<Node> nodes;
   // The configured ceiling must not force a large allocation on easy tasks.
   nodes.reserve(std::min(config.search_max_states,4096U));
-  std::unordered_map<std::uint64_t,std::uint32_t> best;
+  std::unordered_map<SearchKey,std::uint32_t,KeyHash> best;
   best.reserve(std::min(config.search_max_states,4096U));
   using Entry=std::pair<double,std::uint32_t>;
   std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> open;
-  Node first; first.pose=request.start; first.key=key(first.pose);
+  Node first; first.pose=request.start; first.key=key(first.pose,0.0);
   nodes.push_back(first); best.emplace(first.key,0); open.emplace(2.5*heuristic(first.pose),0);
   result.cuda.search_discovered_states=1;
 
@@ -188,7 +204,15 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
       auto stage=[&](bool built,bool goal) {
         auto& seed=seeds[count];
         if(!built) { seed={}; ++result.cuda.oversized_seeds; return; }
-        const auto child_key=key(seed.goal);
+        double child_delta=parent.yaw_delta;
+        for(int i=0;i<seed.segment_count;++i) {
+          const auto& segment=segments[count*stride+i];
+          child_delta+=segment.rotation!=0.0?segment.rotation:segment.length*segment.curvature;
+          if(request.yaw_bounds && !withinYawBounds(request,request.start.yaw+child_delta)) {
+            seed={}; return;
+          }
+        }
+        const auto child_key=key(seed.goal,child_delta);
         if(!goal && (child_key==no_key || child_key==parent.key)) { seed={}; return; }
         const auto samples=static_cast<std::uint64_t>(seed.sample_count);
         result.diagnostics.generated_nodes+=samples;
@@ -205,7 +229,7 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
         seed.score=cost;
         const auto found=best.find(child_key);
         if(!goal && found!=best.end() && nodes[found->second].cost<=parent.cost+cost) { seed={}; return; }
-        pending[count]={index,child_key,goal}; submitted+=samples; ++count;
+        pending[count]={index,child_key,goal,child_delta}; submitted+=samples; ++count;
       };
       for(int reverse=0;reverse<=(config.allow_reverse?1:0);++reverse) {
         const double sign=reverse?-1.0:1.0;
@@ -276,6 +300,7 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
       if(nodes.size()>=config.search_max_states) { state_limited=true; continue; }
       Node child;
       child.pose=seeds[i].goal; child.cost=cost; child.key=pending[i].key;
+      child.yaw_delta=pending[i].yaw_delta;
       child.parent=parent; child.incoming=segments[i*stride];
       child.rotation=nodes[parent].rotation+seeds[i].rotation;
       child.samples=nodes[parent].samples+seeds[i].sample_count-1;

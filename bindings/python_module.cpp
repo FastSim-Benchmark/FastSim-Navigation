@@ -170,6 +170,7 @@ PYBIND11_MODULE(_se2_planner, module) {
       .def_readwrite("start", &PlanRequest::start)
       .def_readwrite("goal", &PlanRequest::goal)
       .def_readwrite("goals", &PlanRequest::goals)
+      .def_readwrite("yaw_bounds", &PlanRequest::yaw_bounds)
       .def_readwrite("footprint", &PlanRequest::footprint)
       .def_readwrite("map_revision", &PlanRequest::map_revision)
       .def_readwrite("goal_revision", &PlanRequest::goal_revision)
