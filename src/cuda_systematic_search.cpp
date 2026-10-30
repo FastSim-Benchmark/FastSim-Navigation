@@ -59,6 +59,30 @@ bool containsOrigin(const Footprint& footprint) {
   return false;
 }
 
+// A long or offset body can fit much closer to a wall than its bounding
+// radius suggests. Use an origin-centred disk contained in an actual part;
+// this is a conservative scale preference, never a collision substitute.
+double innerRadius(const PolygonFootprint& polygon) {
+  if(!containsOrigin(polygon)) return 0.0;
+  double radius=std::numeric_limits<double>::infinity();
+  auto a=polygon.points.back();
+  for(const auto b:polygon.points) {
+    const double dx=b.x-a.x,dy=b.y-a.y,length=dx*dx+dy*dy;
+    const double t=length>0.0?std::clamp(-(a.x*dx+a.y*dy)/length,0.0,1.0):0.0;
+    radius=std::min(radius,std::hypot(a.x+t*dx,a.y+t*dy));
+    a=b;
+  }
+  return radius;
+}
+double innerRadius(const Footprint& footprint) {
+  if(const auto* circle=std::get_if<CircleFootprint>(&footprint)) return circle->radius;
+  if(const auto* polygon=std::get_if<PolygonFootprint>(&footprint)) return innerRadius(*polygon);
+  double radius=0.0;
+  for(const auto& part:std::get<MultiPolygonFootprint>(footprint).polygons)
+    radius=std::max(radius,innerRadius(part));
+  return radius;
+}
+
 struct Node {
   Pose2D pose;
   double cost{0.0};
@@ -81,6 +105,7 @@ class SystematicSearch::Impl {
   std::vector<GridIndex> goals;
   bool unknown{false};
   double penalty{0.0};
+  double clearance{0.0};
 };
 SystematicSearch::SystematicSearch(const Costmap& map): impl_(std::make_unique<Impl>(map)) {}
 SystematicSearch::~SystematicSearch()=default;
@@ -88,7 +113,7 @@ SystematicSearch::~SystematicSearch()=default;
 SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& request,
     const CudaSeedConfig& config,double radius,double step,CudaSeedResult& result,
     const std::function<bool()>& stopped,
-    const std::function<bool(std::vector<Pose2D>,double,std::vector<PathSegment>)>& accept) {
+    const std::function<bool(std::vector<Pose2D>,double,std::vector<PathSegment>)>& accept,bool lattice) {
   const auto started=Clock::now();
   result.cuda.systematic_search_used=true;
   auto finish=[&](PlannerStatus status,const char* message) {
@@ -104,20 +129,23 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
     GridIndex cell;
     map.worldToMap(target.x,target.y,cell); cells.push_back(cell);
   }
+  const double clearance=config.enable_guided_sampling?std::min(radius*0.6,innerRadius(request.footprint)):0.0;
   const bool hit=config.cache_search_heuristic && impl_->heuristic &&
       impl_->goals.size()==cells.size() && std::equal(cells.begin(),cells.end(),impl_->goals.begin(),
         [](GridIndex a,GridIndex b){return a.x==b.x && a.y==b.y;}) &&
-      impl_->unknown==config.allow_unknown && impl_->penalty==config.cost_penalty;
+      impl_->unknown==config.allow_unknown && impl_->penalty==config.cost_penalty &&
+      impl_->clearance==clearance;
   result.cuda.search_heuristic_cache_hit=hit;
   const auto heuristic_started=Clock::now();
   if(!hit) {
-    auto field=std::make_unique<ObstacleHeuristic>(map,cells,config.allow_unknown,config.cost_penalty,stopped);
+    auto field=std::make_unique<ObstacleHeuristic>(map,cells,config.allow_unknown,config.cost_penalty,stopped,clearance);
     if(!field->complete()) {
       result.diagnostics.obstacle_heuristic_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-heuristic_started).count();
       return interrupted();
     }
     impl_->heuristic=std::move(field);
     impl_->goals=cells; impl_->unknown=config.allow_unknown; impl_->penalty=config.cost_penalty;
+    impl_->clearance=clearance;
   }
   result.diagnostics.obstacle_heuristic_time_ms+=std::chrono::duration<double,std::milli>(Clock::now()-heuristic_started).count();
   result.diagnostics.obstacle_heuristic_cache_hit=hit;
@@ -139,7 +167,10 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
     if(!map.worldToMap(pose.x,pose.y,cell)) return no_key;
     const auto x=std::min(nx-1,static_cast<std::uint64_t>(std::floor((pose.x-map.originX())/xy)));
     const auto y=std::min(ny-1,static_cast<std::uint64_t>(std::floor((pose.y-map.originY())/xy)));
-    const auto yaw=static_cast<std::uint64_t>(std::floor((normalizeYaw(pose.yaw)+kPi)*config.search_angle_bins/(2*kPi)))%config.search_angle_bins;
+    const double angle=(normalizeYaw(pose.yaw)+kPi)*config.search_angle_bins/(2*kPi);
+    // Lattice headings lie on bin boundaries with floor quantization. Tiny
+    // roundoff must not merge adjacent 45-degree lattice orientations.
+    const auto yaw=static_cast<std::uint64_t>(lattice?std::round(angle):std::floor(angle))%config.search_angle_bins;
     // A bounded joint cannot merge states separated by a full physical turn.
     const auto winding=request.yaw_bounds?static_cast<std::int64_t>(
         std::floor((normalizeYaw(request.start.yaw)+yaw_delta+kPi)/(2*kPi))):0;
@@ -233,11 +264,14 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
       };
       for(int reverse=0;reverse<=(config.allow_reverse?1:0);++reverse) {
         const double sign=reverse?-1.0:1.0;
+        const double straight_length=lattice?length/std::max(std::abs(std::cos(parent.pose.yaw)),
+            std::abs(std::sin(parent.pose.yaw))):length;
         for(double curvature:{0.0,1.0/config.minimum_turning_radius,-1.0/config.minimum_turning_radius}) {
-          const double travel=curvature==0.0?length:arc_length;
+          if(lattice && curvature!=0.0) continue;
+          const double travel=curvature==0.0?straight_length:arc_length;
           stage(builder.primitive(parent.pose,sign*travel,curvature,0.0,seeds[count],segments.data()+count*stride),false);
         }
-        stage(builder.primitive(parent.pose,sign*length*0.5,0.0,0.0,seeds[count],segments.data()+count*stride),false);
+        stage(builder.primitive(parent.pose,sign*straight_length*0.5,0.0,0.0,seeds[count],segments.data()+count*stride),false);
       }
       if(config.allow_in_place_rotation) for(double angle:{rotation_step,-rotation_step})
         stage(builder.primitive(parent.pose,0.0,0.0,angle,seeds[count],segments.data()+count*stride),false);
@@ -287,8 +321,33 @@ SearchOutcome SystematicSearch::run(DeviceBatch& device,const PlanRequest& reque
       }
       trajectory::appendPath(seeds[i],segments.data()+i*stride,path);
       trajectory::appendSegments(seeds[i],segments.data()+i*stride,curves);
+      if(lattice) {
+        // Preserve the admitted polyline and interval count while exposing its
+        // actual corners to the bounded analytic shortcut pass. Otherwise a
+        // long line made of short edges exceeds the 96-segment builder limit.
+        std::size_t written=0;
+        for(const auto part:curves) {
+          if(written) {
+            auto& previous=curves[written-1];
+            const Pose2D end{previous.start.x+previous.length*std::cos(previous.start.yaw),
+                             previous.start.y+previous.length*std::sin(previous.start.yaw),
+                             previous.start.yaw};
+            if(previous.rotation==0.0 && part.rotation==0.0 &&
+               previous.curvature==0.0 && part.curvature==0.0 &&
+               previous.length*part.length>0.0 && distance(end,part.start)<1e-10 &&
+               std::abs(normalizeYaw(end.yaw-part.start.yaw))<1e-12) {
+              previous.length+=part.length;
+              previous.sample_count+=part.sample_count;
+              continue;
+            }
+          }
+          curves[written++]=part;
+        }
+        curves.resize(written);
+      }
       if(accept(std::move(path),nodes[parent].rotation+seeds[i].rotation,std::move(curves)))
-        return finish(PlannerStatus::SUCCESS,"validated path found by systematic CUDA search");
+        return finish(PlannerStatus::SUCCESS,lattice?"validated path found by footprint lattice":
+            "validated path found by systematic CUDA search");
     }
     for(std::uint32_t i=0;i<count;++i) {
       if(checks[i].collision || pending[i].goal) continue;

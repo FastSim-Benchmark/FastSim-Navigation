@@ -58,6 +58,32 @@ int main() {
   }
   assert(rejected);
 
+  // Clearance guidance avoids diagonal contacts; the legacy point anchor
+  // remains optimistic and never serves as a footprint collision certificate.
+  Costmap corner_contact(2,2,0.1,0,0,{0,254,254,0});
+  ObstacleHeuristic optimistic_corner(corner_contact,{1,1},false,2.0);
+  assert(std::isfinite(optimistic_corner.distance(0,0)));
+  ObstacleHeuristic disconnected_corner(corner_contact,std::vector<GridIndex>{{1,1}},false,2.0,{},0.1);
+  assert(!std::isfinite(disconnected_corner.distance(0,0)));
+  Costmap unknown_corner(2,2,0.1,0,0,{0,255,255,0});
+  ObstacleHeuristic unknown_blocked(unknown_corner,std::vector<GridIndex>{{1,1}},false,2.0,{},0.1);
+  ObstacleHeuristic unknown_guidance_allowed(unknown_corner,std::vector<GridIndex>{{1,1}},true,2.0,{},0.1);
+  assert(!std::isfinite(unknown_blocked.distance(0,0)));
+  assert(std::isfinite(unknown_guidance_allowed.distance(0,0)));
+
+  // Clearance changes ordering, never point-free connectivity. A preference
+  // wider than this corridor must still leave its source reachable.
+  std::vector<std::uint8_t> narrow_cells(7*3,254);
+  for(int x=0;x<7;++x) narrow_cells[7+x]=0;
+  Costmap narrow_field_map(7,3,0.1,0,0,std::move(narrow_cells));
+  ObstacleHeuristic ordinary_narrow(narrow_field_map,{6,1},false,2.0);
+  ObstacleHeuristic preferred_narrow(narrow_field_map,std::vector<GridIndex>{{6,1}},false,2.0,{},0.8);
+  assert(std::isfinite(preferred_narrow.distance(0,1)));
+  assert(preferred_narrow.distance(0,1)>ordinary_narrow.distance(0,1));
+  ObstacleHeuristic cancelled_preference(narrow_field_map,std::vector<GridIndex>{{6,1}},false,2.0,
+      [] {return true;},0.8);
+  assert(!cancelled_preference.complete());
+
   PlannerConfig config;
   assert(config.validate().empty());
   assert(config.allow_in_place_rotation);

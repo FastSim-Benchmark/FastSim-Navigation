@@ -22,7 +22,8 @@ class SystematicSearch {
   SearchOutcome run(DeviceBatch& device,const PlanRequest& request,
                     const CudaSeedConfig& config,double footprint_radius,double step,
                     CudaSeedResult& result,const std::function<bool()>& stopped,
-                    const std::function<bool(std::vector<Pose2D>,double,std::vector<PathSegment>)>& accept);
+                    const std::function<bool(std::vector<Pose2D>,double,std::vector<PathSegment>)>& accept,
+                    bool lattice = false);
  private:
   class Impl;
   std::unique_ptr<Impl> impl_;

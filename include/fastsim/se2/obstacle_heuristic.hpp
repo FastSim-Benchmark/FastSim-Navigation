@@ -19,6 +19,11 @@ class ObstacleHeuristic {
   ObstacleHeuristic(const Costmap& costmap, const std::vector<GridIndex>& goals,
                     bool allow_unknown, double cost_penalty,
                     const std::function<bool()>& stopped = {});
+  // Optional clearance preference only orders search; it never inflates the
+  // collision map or removes a free cell from the reachability graph.
+  ObstacleHeuristic(const Costmap& costmap, const std::vector<GridIndex>& goals,
+                    bool allow_unknown, double cost_penalty,
+                    const std::function<bool()>& stopped, double preferred_clearance);
   bool complete() const noexcept { return complete_; }
   double distance(std::size_t x, std::size_t y) const;
 

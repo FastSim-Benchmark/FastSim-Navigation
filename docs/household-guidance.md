@@ -67,7 +67,8 @@ validation now checks cancellation/deadline between interpolation samples.
 
 `PlannerConfig` and `CudaSeedConfig` expose the same guide settings. Guidance is
 enabled by default. Set `enable_guided_sampling=False` to use the legacy seed
-policy; the exact free-space collision acceleration remains active. Existing
+policy and single point-distance frontier; the exact free-space collision
+acceleration remains active. Existing
 motion-cost defaults are preserved. The measured G2 profile in
 [`examples/household_profile.py`](../examples/household_profile.py) additionally
 sets rotation cost to 0.6 m/rad, curved-motion surcharge to 0.1, reverse surcharge
@@ -149,9 +150,9 @@ translations are used without the URDF's illustrative prismatic travel limits;
 the physical yaw interval is enforced. Furniture height is visual context: the
 planner uses conservative 2D obstacle projections.
 
-## Local real-scene validation snapshot
+## Local real-scene validation snapshot before frontier recovery
 
-The current implementation was also evaluated on 300 prevalidated feasible
+Commit `de00b71` was also evaluated on 300 prevalidated feasible
 start/goal pairs across 30 scanned household scenes using the complete local
 G2 footprint. Maps use 2 cm cells, XY scene scale 1.2, retracted room-door
 leaves, and ignored carpets. Of these tasks, 270 have a straight-line distance
@@ -165,7 +166,7 @@ batch, physical yaw bounds, and movement-cost settings. Exactly one GPU plan
 was active at a time, with alternating method order and excluded warmups; CPU
 verification and plotting ran concurrently under a 20-core limit.
 
-| Metric | Baseline | Current implementation |
+| Metric | Baseline | Implementation before frontier recovery |
 |---|---:|---:|
 | Successful plans | 255/300 (85%) | 279/300 (93%) |
 | Mean planning time, including failed calls | 3.813 s | 2.259 s |
@@ -174,17 +175,17 @@ verification and plotting ran concurrently under a 20-core limit.
 | Mean in-place rotation episodes on those tasks | 1.91 | 2.85 |
 
 All 534 successful main-test trajectories passed a separately built frozen
-baseline CPU checker. The current method solved 27 baseline failures but lost
+baseline CPU checker. That version solved 27 baseline failures but lost
 three baseline successes (094, 162, 282). Length is approximately unchanged,
 while the increased rotation count is a quality tradeoff. These results do not
 establish completeness or uniform improvement on every task.
 
 Separate 10 s/4 million and 20 s/8 million budget probes recovered 19 of the
-current method's 21 failed tasks, including all three lost baseline successes.
+then-current method's 21 failed tasks, including all three lost baseline successes.
 The remaining two tasks (019, 097) were still unsolved after 20 s probes using
 5 cm search positions with 16 or 72 heading bins. Their reference routes passed
-independent 0.5 mm interpolation checks. The exact remaining failure mechanism
-is unresolved; a planning failure must not be interpreted as physical
+independent 0.5 mm interpolation checks. The failure mechanism was unresolved
+in that snapshot (see the recovery below); a planning failure must not be interpreted as physical
 infeasibility. Probe results are excluded from the 5 s comparison above.
 
 These are local geometric planning results, not closed-loop robot execution.
@@ -192,3 +193,107 @@ The local 300-case harness, scene/robot assets, case manifests, and rendered
 results are not bundled here. The optional scripts above provide the portable
 synthetic evaluation and asset-extraction tools; no private USD/URDF assets or
 compiled binaries are required by the native regression tests.
+
+## Footprint lattice recovery
+
+Tasks 019 and 097 exposed two related search approximations. A point-distance
+field prefers small gaps and diagonal obstacle contacts a full body cannot
+cross. Also, the systematic search retains only one continuous representative
+per XY/heading bin: a curved primitive can replace the straight/rotation pose
+needed by a feasible manoeuvre. Their reference routes passed the original GPU
+swept certificate (194 and 122 primitive edges); removing yaw limits or making
+collision sampling finer did not resolve either task. References are used only
+for independent diagnosis, never as planner inputs.
+
+After seed failure, cheap-in-place-turning robots now try an independent,
+online footprint lattice before the original continuous-primitive search.
+This phase uses eight heading classes and straight forward/reverse moves of
+one or two lattice cells, with diagonal lengths scaled to cover the same axis
+spacing. Its XY spacing is max(0.1 m, configured search spacing). Heading bins
+use nearest-bin quantization, avoiding floating-point boundary aliasing between
+adjacent lattice headings. Every edge receives the same full-footprint swept
+GPU admission and final CPU validation; no circular robot replaces the asset.
+The usual bounded analytic shortcut pass remains available after a valid path.
+
+The lattice's point-distance field adds a large finite cost only where an
+origin-centred disk contained in an actual footprint part cannot fit anywhere
+in the cell. A two-pass chamfer distance reaches an occupied cell centre or map
+boundary. Adding the query cell's half diagonal and a numerical guard gives an
+upper distance bound for all reference positions inside that cell. A cost of
+100 per metre applies only below the contained-disk radius; feasible narrow
+passages receive no proximity surcharge. No free cell is removed or inflated
+in the actual collision map. The disk radius is min(0.6 * bounding radius,
+largest origin-centred disk contained in one part); a body with no positive
+such disk retains an unmodified point field. Fields are cancellable and cached
+by goals, unknown/cost policy and this footprint-dependent scale.
+
+This phase is enabled only with guidance and in-place rotation, when rotation
+cost is at most twice the minimum turning radius in metres per radian. Robots
+that strongly favour moving turns retain the original search. Lattice storage
+is capped at min(100,000, configured state limit). It gets at most 4 s and 80%
+of the original total deadline, and at most 80% of the remaining sample budget.
+Failure, state/work exhaustion, or this local timeout always falls back to the
+original fine search if the overall deadline permits. The latter keeps its
+configured XY/heading resolution, curved primitives and original point field.
+State tables are separate between phases; the original overall deadline and
+sample ceiling remain shared, and phase storage is released before fallback.
+A coarse failure never establishes continuous infeasibility.
+
+This bounded first-feasible portfolio does not provide optimality or continuous
+completeness. The lattice is an approximation for arbitrary headings and narrow
+passages; fine fallback remains necessary. Collision map, supplied footprint,
+physical yaw winding, endpoints, and full validation requirements are unchanged.
+
+Collinear straight lattice edges are coalesced without changing their admitted
+polyline or interval count before optional refinement. Otherwise long routes
+can exceed the analytic builder's 96-segment limit despite having few actual
+corners. The local G2 example profile uses a 5 s total deadline and 120 ms
+quality budget (previously 2 s and 30 ms); the library-wide quality default
+remains 30 ms. The real-scene recovery regression compares against historical
+5 s/30 ms results, keeps the same 2-million-sample ceiling and physical
+constraints, and records this profile change explicitly.
+
+### Recovery regression on the same 300 frozen real-scene tasks
+
+Only the repaired implementation was rerun. The prior implementation is the
+retained `de00b71` dataset, not a freshly paired timing run; wall-time comparisons
+are historical references. Both use a 5 s soft total deadline, 2 million samples,
+the same 57-part G2 footprint, maps, starts/goals, yaw bounds and motion costs.
+The repaired G2 profile allocates 120 ms rather than 30 ms to optional quality
+refinement. GPU planning is serial; independent CPU validation and figures run
+concurrently under the 20-core limit.
+
+| Metric | Before recovery | Repaired implementation |
+|---|---:|---:|
+| Successful plans | 279/300 (93%) | 297/300 (99%) |
+| Mean planning time including failures | 2.259 s | 1.457 s |
+| Mean length, 277 paired successes | 12.299 m | 12.113 m |
+| Mean accumulated yaw, same pairs | 7.249 rad | 5.123 rad |
+| Mean in-place rotation episodes, same pairs | 2.913 | 3.755 |
+| Mean gear changes, same pairs | 1.152 | 0.773 |
+
+Twenty previously failed tasks recovered. Two previously successful tasks,
+060 and 221, missed the 5 s budget; 234 also remained unsolved in that budget.
+They are preserved as failures in the primary statistics. Separate diagnostics
+found 060 in 7.062 s and 221 in 6.793 s with a 10 s/4-million-sample limit.
+Task 234 timed out at 10 s and succeeded in 13.809 s with a 20 s/8-million limit.
+These longer-budget probes are not mixed into the 5 s success rate. Every one
+of the 300 tasks therefore has a validated repaired-planner route across the
+reported budgets; this is not a claim of 300/300 in one uniform-budget run.
+
+019 succeeded in 1.865 s with a 19.091 m route; 097 in 1.245 s with a 12.138 m
+route. Three further repetitions per task all succeeded: 019 took 1.833–1.856 s,
+097 1.204–1.232 s. All six repeated pose arrays exactly match their respective
+primary paths, which passed a separately built frozen CPU checker at 0.5 mm
+interpolation. All 297 primary successes, six repetitions and three successful
+longer-budget probes passed independent 5 mm checks, including endpoints and
+physical yaw bounds. Native CTest passed 7/7.
+
+The repaired mean length is about 1.5% shorter and accumulated yaw about 29.3%
+lower on paired successes, with about 0.84 more in-place rotation episodes.
+Thus feasibility and planning time improve, while stops remain a quality
+tradeoff. Significant-change lists use 30% and 200 ms for timing, 5% for length,
+and two episodes for in-place turns, always on paired successful tasks. The
+local report includes all 300 original-left/repaired-right figures, CSV data,
+input/source/binary hashes, and separate longer-budget figures. Private scene
+and robot assets remain outside this source repository.

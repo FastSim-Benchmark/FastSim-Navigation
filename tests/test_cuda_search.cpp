@@ -19,7 +19,9 @@ Costmap corner() {
   return Costmap(200,160,0.05,0.0,0.0,std::move(cells));
 }
 void valid(const Costmap& map,const PlanRequest& request,const CudaSeedResult& result) {
-  if(result.status!=PlannerStatus::SUCCESS) std::cerr<<result.message<<'\n';
+  if(result.status!=PlannerStatus::SUCCESS) std::cerr<<result.message<<"; start="<<request.start.x<<','
+      <<request.start.y<<" goal="<<request.goal.x<<','<<request.goal.y<<" footprint="
+      <<request.footprint.index()<<'\n';
   CHECK(result.status==PlannerStatus::SUCCESS);
   CHECK(result.matchesRevisions(1,2,3));
   CHECK(result.path.size()==result.directions.size());
@@ -74,6 +76,19 @@ int main() {
     CHECK(repeated.path[i].y==recovered.path[i].y);
     CHECK(repeated.path[i].yaw==recovered.path[i].yaw);
   }
+  // The preferred-clearance field depends on footprint scale as well as goal.
+  auto footprint_config=config;
+  footprint_config.in_place_rotation_penalty=0.6;
+  CudaSeedPlanner footprint_planner(map);
+  valid(map,request,footprint_planner.plan(request,footprint_config));
+  auto larger_robot=request;
+  larger_robot.footprint=CircleFootprint{0.16};
+  const auto larger=footprint_planner.plan(larger_robot,footprint_config);
+  valid(map,larger_robot,larger);
+  CHECK(!larger.cuda.search_heuristic_cache_hit);
+  const auto restored_robot=footprint_planner.plan(request,footprint_config);
+  valid(map,request,restored_robot);
+  CHECK(!restored_robot.cuda.search_heuristic_cache_hit);
   // All goals share one multi-source field and frontier. The first candidate
   // is in a disconnected free island; reaching the other must remain possible.
   auto cells=map.cells();

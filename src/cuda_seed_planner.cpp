@@ -634,7 +634,31 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   if(config.enable_systematic_search) {
     if(stopped()) return terminal();
     if(!impl_->search) impl_->search=std::make_unique<cuda_detail::SystematicSearch>(map);
-    const auto outcome=impl_->search->run(impl_->batch,effective,config,radius,step,result,stopped,accept);
+    // A small straight/rotation lattice avoids letting curved continuous
+    // representatives erase simple feasible doorway manoeuvres in a coarse
+    // bin. Every lattice edge uses the same swept full-footprint admission.
+    if(config.enable_guided_sampling && config.allow_in_place_rotation &&
+       config.in_place_rotation_penalty<=2.0*config.minimum_turning_radius) {
+      auto coarse=config;
+      coarse.search_xy_resolution=std::max(0.1,config.search_xy_resolution);
+      coarse.search_angle_bins=8;
+      coarse.search_max_states=std::min(100000U,config.search_max_states);
+      const auto used=result.diagnostics.expanded_nodes;
+      const auto remaining=config.max_evaluated_samples-used;
+      // An unsuccessful coarse graph must leave work for finer primitives.
+      coarse.max_evaluated_samples=used+remaining-remaining/5;
+      const auto coarse_deadline=Clock::now()+std::chrono::duration_cast<Clock::duration>(
+          std::chrono::duration<double>(std::min(4.0,config.max_planning_time_seconds*0.8)));
+      auto coarse_stopped=[&] {return stopped() || Clock::now()>=coarse_deadline;};
+      const auto candidate=impl_->search->run(impl_->batch,effective,coarse,radius,step,result,
+                                             coarse_stopped,accept,true);
+      if(candidate.status==PlannerStatus::SUCCESS) return finish(candidate.status,candidate.message);
+      if(stopped()) return terminal();
+    }
+    // Coarse failure is not infeasibility. Preserve the original continuous
+    // primitive search under the remaining overall time and sample ceilings.
+    auto fallback=config; fallback.enable_guided_sampling=false;
+    const auto outcome=impl_->search->run(impl_->batch,effective,fallback,radius,step,result,stopped,accept);
     if((cancellation && cancellation->cancelled()) ||
        (outcome.status!=PlannerStatus::SUCCESS && stopped())) return terminal();
     return finish(outcome.status,outcome.message);
