@@ -111,6 +111,16 @@ class SeedBuilder {
     seed.goal=sampleSegment(segment,1.0);
     return append(seed,output,segment);
   }
+  bool fromSegments(const std::vector<PathSegment>& parts,Pose2D goal,
+                    Seed& seed,Segment* output) const {
+    if(parts.empty()) return false;
+    seed={}; seed.start=parts.front().start; seed.goal=goal; seed.sample_count=1;
+    for(const auto& part:parts) {
+      if(!part.control_points.empty() ||
+         !append(seed,output,{part.start,part.length,part.curvature,part.rotation,0})) return false;
+    }
+    return true;
+  }
  private:
   bool append(Seed& seed,Segment* output,Segment segment) const {
     const double angle=segment.rotation!=0.0?std::abs(segment.rotation):std::abs(segment.length*segment.curvature);

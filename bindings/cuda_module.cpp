@@ -36,6 +36,13 @@ PYBIND11_MODULE(_se2_cuda,module) {
       .def_readwrite("search_angle_bins",&CudaSeedConfig::search_angle_bins)
       .def_readwrite("search_batch_size",&CudaSeedConfig::search_batch_size)
       .def_readwrite("search_max_states",&CudaSeedConfig::search_max_states)
+      .def_readwrite("enable_guided_sampling", &CudaSeedConfig::enable_guided_sampling)
+      .def_readwrite("guide_resolution", &CudaSeedConfig::guide_resolution)
+      .def_readwrite("guide_time_budget_seconds", &CudaSeedConfig::guide_time_budget_seconds)
+      .def_readwrite("guided_seed_fraction", &CudaSeedConfig::guided_seed_fraction)
+      .def_readwrite("global_seed_fraction", &CudaSeedConfig::global_seed_fraction)
+      .def_readwrite("guide_corridor_width", &CudaSeedConfig::guide_corridor_width)
+      .def_readwrite("quality_time_budget_seconds", &CudaSeedConfig::quality_time_budget_seconds)
       .def("validate",&CudaSeedConfig::validate);
   py::class_<CudaSeedDiagnostics>(module,"CudaSeedDiagnostics")
       .def_readonly("device_id",&CudaSeedDiagnostics::device_id)

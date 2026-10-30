@@ -38,6 +38,15 @@ struct CudaSeedConfig {
   std::uint32_t search_batch_size{512};
   std::uint32_t search_max_states{1000000};  // storage grows only as exploration needs it
 
+  // Optional bounded route guidance. Disable to retain legacy seed generation.
+  bool enable_guided_sampling{true};
+  double guide_resolution{0.2};
+  double guide_time_budget_seconds{0.02};
+  double guided_seed_fraction{0.5};
+  double global_seed_fraction{0.3};
+  double guide_corridor_width{0.6};
+  double quality_time_budget_seconds{0.03};
+
   std::vector<std::string> validate() const;
 };
 

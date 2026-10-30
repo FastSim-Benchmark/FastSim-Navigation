@@ -15,6 +15,7 @@
 
 #include "cuda_seed_device.hpp"
 #include "cuda_trajectory.hpp"
+#include "route_shortcut.hpp"
 #include "yaw_bounds.hpp"
 #include "cuda_systematic_search.hpp"
 
@@ -74,7 +75,7 @@ class Random {
 // A cheap point-robot route is only a seed proposal. It never admits a path.
 // Clearance biases the guide away from walls; the GPU checks the full footprint.
 std::vector<Pose2D> guidePath(const Costmap& map,Pose2D start,Pose2D goal,
-                              bool unknown,const std::function<bool()>& stopped) {
+                              bool unknown,const std::function<bool()>& stopped,double preferred_clearance=0.0) {
   const auto width=map.width(),height=map.height(),count=map.cells().size();
   auto blocked=[&](std::size_t i) { const auto c=map.cells()[i]; return c==254||(c==255&&!unknown); };
   std::vector<float> clearance(count,static_cast<float>(width+height));
@@ -102,6 +103,10 @@ std::vector<Pose2D> guidePath(const Costmap& map,Pose2D start,Pose2D goal,
   GridIndex a,b;
   if(!map.worldToMap(start.x,start.y,a)||!map.worldToMap(goal.x,goal.y,b)) return {};
   const auto source=a.y*width+a.x,target=b.y*width+b.x;
+  if(blocked(source)||blocked(target)) return {};
+  const double shortcut_clearance=preferred_clearance>0.0 ?
+      std::min({preferred_clearance/map.resolution(), static_cast<double>(clearance[source]),
+                static_cast<double>(clearance[target])}) : 2.0;
   const auto absent=std::numeric_limits<std::size_t>::max();
   std::vector<double> costs(count,std::numeric_limits<double>::infinity());
   std::vector<std::size_t> parent(count,absent);
@@ -124,7 +129,10 @@ std::vector<Pose2D> guidePath(const Costmap& map,Pose2D start,Pose2D goal,
       if(offset[0]&&offset[1] && (blocked(static_cast<std::size_t>(y)*width+nx)||
                                 blocked(static_cast<std::size_t>(ny)*width+x))) continue;
       const double step=offset[0]&&offset[1]?std::sqrt(2.0):1.0;
-      const double candidate=g+step*(1.0+8.0/(1.0+clearance[next]));
+      const double bias=preferred_clearance>0.0 ?
+          2.0*std::pow(preferred_clearance/((0.5+clearance[next])*map.resolution()),2) :
+          8.0/(1.0+clearance[next]);
+      const double candidate=g+step*(1.0+bias);
       if(candidate>=costs[next]) continue;
       costs[next]=candidate; parent[next]=i;
       open.emplace(candidate+std::hypot(nx-static_cast<double>(b.x),ny-static_cast<double>(b.y)),candidate,next);
@@ -140,25 +148,88 @@ std::vector<Pose2D> guidePath(const Costmap& map,Pose2D start,Pose2D goal,
   auto visible=[&](Pose2D from,Pose2D to) {
     const auto steps=std::max(1,static_cast<int>(std::ceil(distance(from,to)/(map.resolution()*0.5))));
     for(int i=0;i<=steps;++i) {
+      if((i%256)==0 && stopped()) return false;
       const double t=static_cast<double>(i)/steps;
       GridIndex cell;
       if(!map.worldToMap(from.x+t*(to.x-from.x),from.y+t*(to.y-from.y),cell)) return false;
       const auto index=cell.y*width+cell.x;
       // Preserve some of the guide's clearance during shortcutting. This is a
       // proposal preference, not a footprint approximation for collision checks.
-      if(blocked(index)||clearance[index]<2.0F) return false;
+      if(blocked(index)||clearance[index]+1e-6<shortcut_clearance) return false;
     }
     return true;
   };
+  // Retain entrance, throat and exit anchors in narrow passages. A single
+  // shortcut corner inside a door gives a valid point route but forces the
+  // full robot to turn inside the jamb. Anchors retain the local travel yaw.
+  std::vector<std::size_t> anchors{0};
+  if(preferred_clearance>0.0) {
+    const double threshold=preferred_clearance/map.resolution()+1.0;
+    auto narrow=[&](std::size_t i) {
+      GridIndex cell;
+      return map.worldToMap(raw[i].x,raw[i].y,cell) && clearance[cell.y*width+cell.x]<=threshold;
+    };
+    for(std::size_t i=1;i+1<raw.size();) {
+      if(!narrow(i)) { ++i; continue; }
+      const auto begin=i;
+      while(i+1<raw.size() && narrow(i)) ++i;
+      const auto end=i-1;
+      for(auto index:{begin,(begin+end)/2,end})
+        if(index>anchors.back()) anchors.push_back(index);
+    }
+  }
+  if(anchors.back()!=raw.size()-1) anchors.push_back(raw.size()-1);
   std::vector<Pose2D> guide{start};
-  for(std::size_t i=0;i+1<raw.size();) {
-    if(stopped()) return {};
-    std::size_t next=i+1;
-    for(std::size_t j=raw.size()-1;j>i+1;--j)
-      if(visible(raw[i],raw[j])) { next=j; break; }
-    guide.push_back(raw[next]); i=next;
+  for(std::size_t anchor=1;anchor<anchors.size();++anchor) {
+    const auto limit=anchors[anchor];
+    for(std::size_t i=anchors[anchor-1];i<limit;) {
+      if(stopped()) return {};
+      std::size_t next=i+1;
+      for(std::size_t j=limit;j>i+1;--j)
+        if(visible(raw[i],raw[j])) { next=j; break; }
+      auto point=raw[next];
+      if(next>0 && next+1<raw.size())
+        point.yaw=std::atan2(raw[next+1].y-raw[next-1].y,raw[next+1].x-raw[next-1].x);
+      guide.push_back(point); i=next;
+    }
   }
   return guide;
+}
+
+// Conservative coarse occupancy is deliberately a proposal, never a no-path
+// certificate. A collapsed doorway triggers successively finer grids. The
+// independent deadline leaves the original-resolution SE(2) fallback its time.
+std::vector<Pose2D> hierarchicalGuide(const Costmap& map,Pose2D from,Pose2D to,
+    const CudaSeedConfig& config,double radius,const std::function<bool()>& stopped,
+    PlannerDiagnostics& diagnostics) {
+  const double ratio=std::min(config.guide_resolution/map.resolution(),
+                             static_cast<double>(std::max(map.width(),map.height())));
+  std::size_t scale=static_cast<std::size_t>(std::max(1.0,std::ceil(ratio)));
+  while(!stopped()) {
+    ++diagnostics.guide_attempts;
+    std::vector<Pose2D> route;
+    if(scale==1) {
+      route=guidePath(map,from,to,config.allow_unknown,stopped,radius*0.85);
+    } else {
+      const auto width=(map.width()+scale-1)/scale,height=(map.height()+scale-1)/scale;
+      std::vector<std::uint8_t> cells(width*height,0);
+      for(std::size_t y=0;y<map.height();++y) {
+        if(stopped()) { ++diagnostics.guide_timeouts; return {}; }
+        for(std::size_t x=0;x<map.width();++x) {
+          const auto cost=map.cells()[y*map.width()+x];
+          if(cost==254 || (cost==255&&!config.allow_unknown)) cells[(y/scale)*width+x/scale]=254;
+        }
+      }
+      Costmap coarse(width,height,map.resolution()*scale,map.originX(),map.originY(),std::move(cells));
+      route=guidePath(coarse,from,to,config.allow_unknown,stopped,radius*0.85);
+    }
+    if(stopped()) { ++diagnostics.guide_timeouts; return {}; }
+    if(!route.empty() && route.size()<=25) return route;
+    ++diagnostics.guide_failures;
+    if(scale==1) break;
+    scale=std::max<std::size_t>(1,scale/2);
+  }
+  return {};
 }
 
 
@@ -195,6 +266,15 @@ std::vector<std::string> CudaSeedConfig::validate() const {
   if(search_max_states<16||search_max_states>1000000) errors.emplace_back("search_max_states must be in [16, 1000000]");
   if(!max_evaluated_samples) errors.emplace_back("max_evaluated_samples must be positive");
   if(max_planning_time_seconds>86400.0) errors.emplace_back("planning budget must not exceed one day");
+  if (!std::isfinite(guide_resolution) || guide_resolution <= 0.0)
+    errors.emplace_back("guide_resolution must be finite and positive");
+  for (const auto value : {guide_time_budget_seconds, guide_corridor_width, quality_time_budget_seconds})
+    if (!std::isfinite(value) || value < 0.0) errors.emplace_back("guidance budgets and width must be finite and non-negative");
+  if (guide_time_budget_seconds>86400.0 || quality_time_budget_seconds>86400.0)
+    errors.emplace_back("guidance budgets must not exceed one day");
+  if (!std::isfinite(guided_seed_fraction) || !std::isfinite(global_seed_fraction) ||
+      guided_seed_fraction < 0.0 || global_seed_fraction < 0.0 || guided_seed_fraction + global_seed_fraction > 1.0)
+    errors.emplace_back("sampling fractions must be non-negative with sum at most one");
   return errors;
 }
 
@@ -206,6 +286,7 @@ class CudaSeedPlanner::Impl {
   mutable cuda_detail::DeviceBatch batch;
   mutable std::timed_mutex mutex;
   mutable std::unique_ptr<cuda_detail::SystematicSearch> search;
+  mutable std::unique_ptr<cuda_detail::DeviceBatch> shortcut;
 };
 
 CudaSeedPlanner::CudaSeedPlanner(Costmap map,int device): impl_(std::make_unique<Impl>(std::move(map),device)) {}
@@ -226,6 +307,7 @@ void CudaSeedPlanner::updateCostmap(Costmap map) {
   impl_->map=std::move(map);
   // A changed obstacle can invalidate route guides even with the same goal revision.
   impl_->search.reset();
+  impl_->shortcut.reset();
 }
 
 CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedConfig& config,
@@ -242,7 +324,7 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
     result.diagnostics.search_time_ms=result.cuda.seed_generation_time_ms+result.cuda.gpu_time_ms+
         result.cuda.systematic_search_time_ms-result.cuda.search_gpu_time_ms;
     // GPU event timing includes trajectory rollout and footprint collision kernels.
-    result.diagnostics.collision_check_time_ms=result.cuda.gpu_time_ms+result.cuda.validation_time_ms;
+    result.diagnostics.collision_check_time_ms=result.cuda.gpu_time_ms+result.cuda.validation_time_ms+result.diagnostics.shortcut_gpu_time_ms;
     return result;
   };
   const auto config_errors=config.validate();
@@ -266,9 +348,11 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   if(!std::isfinite(radius)) return finish(PlannerStatus::INVALID_REQUEST,"footprint radius must be finite");
   const auto deadline=started+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(config.max_planning_time_seconds));
   auto stopped=[&] { return (cancellation&&cancellation->cancelled())||Clock::now()>=deadline; };
+  bool have_incumbent=false;
   auto terminal=[&] {
     return cancellation&&cancellation->cancelled()?finish(PlannerStatus::CANCELLED,"CUDA seed planning cancelled"):
-        finish(PlannerStatus::TIMEOUT,"CUDA seed planning timed out");
+        (have_incumbent?finish(PlannerStatus::SUCCESS,"validated path retained at refinement deadline"):
+        finish(PlannerStatus::TIMEOUT,"CUDA seed planning timed out"));
   };
   if(stopped()) return terminal();
   std::unique_lock<std::timed_mutex> lock(impl_->mutex,std::defer_lock);
@@ -306,9 +390,29 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       });
       if(selected==effective.goals.end()) return false;
       const auto validation=Clock::now();
-      const bool valid=motionValid(path,config)&&!checker.validatePath(path,request.footprint,step).collision;
+      const bool valid=motionValid(path,config)&&!checker.validatePathUntil(path,request.footprint,step,stopped).collision;
       result.cuda.validation_time_ms+=milliseconds(validation);
       if(stopped()||!valid) return false;
+      if(result.diagnostics.first_solution_time_ms==0.0) {
+        result.diagnostics.first_solution_time_ms=milliseconds(started);
+        for(std::size_t j=1;j<path.size();++j)
+          result.diagnostics.first_path_length+=distance(path[j-1],path[j]);
+      }
+      // GPU launches cannot be preempted. Avoid optional full-route work when
+      // even the recent average seed cost consumes half the quality budget.
+      const double average_seed_ms=result.cuda.gpu_time_ms/std::max<std::uint32_t>(1,result.cuda.seeds_evaluated);
+      if(config.enable_guided_sampling && config.quality_time_budget_seconds>0.0 && curves.size()>=4 &&
+         average_seed_ms<=config.quality_time_budget_seconds*500.0) {
+        const auto begin=Clock::now();
+        const auto end=std::min(deadline,begin+std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double>(config.quality_time_budget_seconds)));
+        if(!impl_->shortcut) impl_->shortcut=std::make_unique<cuda_detail::DeviceBatch>(map,deviceId());
+        cuda_detail::shortcutRoute(*impl_->shortcut,request,config,radius,step,checker,curves,path,
+            [&]{return stopped()||Clock::now()>=end;},result.diagnostics);
+        result.diagnostics.shortcut_time_ms+=milliseconds(begin);
+        rotation=0.0;
+        for(const auto& curve:curves) rotation+=std::abs(curve.rotation);
+      }
       const auto smoothing_start=Clock::now();
       // Optional work gets at most 50 ms and 10% of the remaining deadline.
       const auto smoothing_end=smoothing_start+std::min(
@@ -374,13 +478,23 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   const auto seed_budget=config.enable_systematic_search?
       std::min<std::uint64_t>(1000000,config.max_evaluated_samples/2):config.max_evaluated_samples;
   bool sample_budget_limited=false;
+  auto improvement_deadline=deadline;
+  double incumbent_score=std::numeric_limits<double>::infinity();
+  const auto guide_stopped=[&] {
+    return stopped() || Clock::now()>=seed_deadline ||
+        (have_incumbent && Clock::now()>=improvement_deadline);
+  };
   for(std::uint32_t batch=0;batch<config.max_batches;++batch) {
     if(stopped()) return terminal();
+    if(have_incumbent && Clock::now()>=improvement_deadline) break;
     if(config.enable_systematic_search && batch>0 &&
        (Clock::now()>=seed_deadline || sample_budget_limited)) break;
     const auto generation=Clock::now();
     for(std::uint32_t i=0;i<config.seeds_per_batch;++i) {
       if(stopped()) return terminal();
+      seeds[i]={};
+      if(config.enable_guided_sampling && batch==0 && i>=4*effective.goals.size()) continue;
+      if(have_incumbent && Clock::now()>=improvement_deadline) continue;
       const auto sequence=static_cast<std::uint64_t>(batch)*config.seeds_per_batch+i;
       const auto goal_index=sequence%effective.goals.size();
       const auto to=effective.goals[goal_index];
@@ -388,21 +502,35 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       const double span=std::max(1.0,distance(from,to));
       auto& guide=guides[goal_index];
       if(batch>0 && !guide_ready[goal_index]) {
-        guide=guidePath(map,from,to,config.allow_unknown,stopped); guide_ready[goal_index]=true;
+        const auto begin=Clock::now();
+        if(config.enable_guided_sampling) {
+          const double remaining=std::max(0.0,config.guide_time_budget_seconds-result.diagnostics.guide_time_ms/1000.0);
+          const auto end=begin+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(remaining));
+          guide=hierarchicalGuide(map,from,to,config,radius,
+              [&]{return guide_stopped()||Clock::now()>=end;},result.diagnostics);
+        } else guide=guidePath(map,from,to,config.allow_unknown,stopped);
+        result.diagnostics.guide_time_ms+=milliseconds(begin);
+        guide_ready[goal_index]=true;
       }
       const auto curved=config.allow_in_place_rotation?config.seeds_per_batch*3/4:config.seeds_per_batch;
       const bool multi=authored_goals.size()>1;
       const auto variant=sequence/effective.goals.size();
-      const bool rotation=config.allow_in_place_rotation && (multi?variant%4>=2:i>=curved);
-      const auto local=multi?(variant/4*2+variant%2):(rotation?i-curved:i);
-      const bool reverse=config.allow_reverse&&(local%4==1);
+      const bool rotation=config.allow_in_place_rotation &&
+          ((multi||config.enable_guided_sampling)?variant%4>=2:i>=curved);
+      const auto local=(multi||config.enable_guided_sampling)?(variant/4*2+variant%2):(rotation?i-curved:i);
+      const bool reverse=config.allow_reverse&&(config.enable_guided_sampling?variant%2==1:local%4==1);
+      const double quantile=(i+0.5)/config.seeds_per_batch;
+      const bool guided=config.enable_guided_sampling ? quantile<config.guided_seed_fraction : local<config.seeds_per_batch/2;
+      const bool global=config.enable_guided_sampling ? quantile<config.guided_seed_fraction+config.global_seed_fraction : local%3==0;
       std::vector<Pose2D> points{from};
-      if(batch>0 && guide.size()>2 && local<config.seeds_per_batch/2) {
+      if(batch>0 && guide.size()>=2 && guided) {
+        ++result.diagnostics.guided_seeds;
         if(guide.size()<=25) {
           for(std::size_t j=1;j+1<guide.size();++j) {
             auto point=guide[j];
-            if(local>1) {
-              const double jitter=(random.unit()-0.5)*map.resolution()*(2.0+batch*2.0);
+            if(config.enable_guided_sampling?i>=4*effective.goals.size():local>1) {
+              const double jitter=(random.unit()-0.5)*(config.enable_guided_sampling?
+                  config.guide_corridor_width:map.resolution()*(2.0+batch*2.0));
               const double tangent=std::atan2(guide[j+1].y-guide[j-1].y,guide[j+1].x-guide[j-1].x);
               point.x-=std::sin(tangent)*jitter; point.y+=std::cos(tangent)*jitter;
             }
@@ -413,11 +541,15 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
           // different seed. Never truncate its tail and report success.
           seeds[i]={}; ++result.cuda.oversized_seeds; continue;
         }
-      } else if(local>1 || (local==1&&!reverse)) {
-        const int waypoints=1+static_cast<int>((local+batch)%3);
+      } else if(config.enable_guided_sampling?batch>0:(local>1 || (local==1&&!reverse))) {
+        if(global) ++result.diagnostics.global_seeds; else ++result.diagnostics.corridor_seeds;
+        // Stagger waypoint counts between curved/rotation variants without
+        // reusing the legacy curved-batch offset (which can underflow here).
+        const auto pattern=(config.enable_guided_sampling&&!multi)?i+(rotation?1U:0U):local;
+        const int waypoints=1+static_cast<int>((pattern+batch)%3);
         for(int j=0;j<waypoints;++j) {
           Pose2D point{};
-          if(local%3==0) {
+          if(global) {
             point.x=map.originX()+random.unit()*map.width()*map.resolution();
             point.y=map.originY()+random.unit()*map.height()*map.resolution();
           } else {
@@ -431,7 +563,10 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       }
       points.push_back(to);
       for(std::size_t j=1;j+1<points.size();++j) {
-        points[j].yaw=normalizeYaw(std::atan2(points[j+1].y-points[j-1].y,points[j+1].x-points[j-1].x)+(reverse?kPi:0.0));
+        const bool local_guide_yaw=config.enable_guided_sampling && batch>0 && guided &&
+            guide.size()>=2 && (i%8<4);
+        points[j].yaw=normalizeYaw((local_guide_yaw?points[j].yaw:
+            std::atan2(points[j+1].y-points[j-1].y,points[j+1].x-points[j-1].x))+(reverse?kPi:0.0));
       }
       if(!builder.build(points,rotation,reverse,seeds[i],segments.data()+i*cuda_detail::kMaxSegments)) {
         seeds[i]={}; ++result.cuda.oversized_seeds;
@@ -446,7 +581,8 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
     for(auto& seed:seeds) {
       const auto count=static_cast<std::uint64_t>(seed.sample_count);
       result.diagnostics.generated_nodes+=count;
-      if(count>seed_budget-result.diagnostics.expanded_nodes-submitted) {
+      const auto used=result.diagnostics.expanded_nodes+submitted;
+      if(used>=seed_budget || count>seed_budget-used) {
         seed={}; sample_budget_limited=true;
       } else submitted+=count;
     }
@@ -473,16 +609,28 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
     if(stopped()) return terminal();
     if(authored_goals.size()==1) std::sort(candidates.begin(),candidates.end());
     for(const auto& [score,index]:candidates) {
-      (void)score;
+      if(have_incumbent && score>=incumbent_score) continue;
       if(stopped()) return terminal();
       auto path=impl_->batch.path(static_cast<int>(index),seeds[index].sample_count);
       std::vector<PathSegment> curves;
       cuda_detail::trajectory::appendSegments(seeds[index],segments.data()+index*cuda_detail::kMaxSegments,curves);
-      if(accept(std::move(path),seeds[index].rotation,std::move(curves)))
-        return finish(PlannerStatus::SUCCESS,"validated CUDA seed path found");
+      if(accept(std::move(path),seeds[index].rotation,std::move(curves))) {
+        const bool first=!have_incumbent;
+        have_incumbent=true; incumbent_score=score;
+        Seed refined; std::vector<Segment> refined_segments(cuda_detail::kMaxSegments);
+        if(builder.fromSegments(result.segments,result.path.back(),refined,refined_segments.data()))
+          incumbent_score=std::min(incumbent_score,refined.score);
+        if(!config.enable_guided_sampling || batch>0 || authored_goals.size()>1 ||
+           config.quality_time_budget_seconds==0.0 ||
+           result.diagnostics.path_length<=1.05*distance(from,effective.goal))
+          return finish(PlannerStatus::SUCCESS,"validated CUDA seed path found");
+        if(first) improvement_deadline=std::min(deadline,Clock::now()+
+            std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(config.quality_time_budget_seconds)));
+      }
       if(stopped()) return terminal();
     }
   }
+  if(have_incumbent) return finish(PlannerStatus::SUCCESS,"best validated seed retained");
   if(config.enable_systematic_search) {
     if(stopped()) return terminal();
     if(!impl_->search) impl_->search=std::make_unique<cuda_detail::SystematicSearch>(map);

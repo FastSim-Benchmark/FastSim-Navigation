@@ -256,6 +256,10 @@ if(FASTSIM_SE2_BUILD_TESTS)
     add_test(NAME se2_planner_cuda_search COMMAND se2_cuda_search_tests)
     set_tests_properties(se2_planner_cuda_search PROPERTIES TIMEOUT 60)
     if(FASTSIM_SE2_BUILD_PYTHON)
+      add_test(NAME se2_planner_guidance
+        COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_guidance.py
+          --build-dir $<TARGET_FILE_DIR:_se2_cuda>)
+      set_tests_properties(se2_planner_guidance PROPERTIES TIMEOUT 60)
       add_test(NAME se2_planner_cuda_python
         COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cuda_python.py
           --build-dir $<TARGET_FILE_DIR:_se2_cuda>)

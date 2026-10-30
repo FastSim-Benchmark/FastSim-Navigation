@@ -43,6 +43,16 @@ std::vector<std::string> PlannerConfig::validate() const {
   nonNegative(smoother_weight_data, "smoother_weight_data", errors);
   nonNegative(smoother_weight_smooth, "smoother_weight_smooth", errors);
   positive(smoother_tolerance, "smoother_tolerance", errors);
+  if (!std::isfinite(guide_resolution) || guide_resolution <= 0.0)
+    errors.emplace_back("guide_resolution must be finite and positive");
+  for (const auto value : {guide_time_budget_seconds, guide_corridor_width, quality_time_budget_seconds})
+    if (!std::isfinite(value) || value < 0.0) errors.emplace_back("guidance budgets and width must be finite and non-negative");
+  if (guide_time_budget_seconds>86400.0 || quality_time_budget_seconds>86400.0)
+    errors.emplace_back("guidance budgets must not exceed one day");
+  if (!std::isfinite(guided_seed_fraction) || !std::isfinite(global_seed_fraction) ||
+      guided_seed_fraction < 0.0 || global_seed_fraction < 0.0 || guided_seed_fraction + global_seed_fraction > 1.0)
+    errors.emplace_back("sampling fractions must be non-negative with sum at most one");
+  nonNegative(in_place_rotation_penalty, "in_place_rotation_penalty", errors);
   return errors;
 }
 

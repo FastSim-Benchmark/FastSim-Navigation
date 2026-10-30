@@ -142,8 +142,12 @@ CollisionResult CollisionChecker::checkCircle(
       costmap_.height() - 1, static_cast<std::size_t>(std::floor(
                                  (pose.y + circle.radius - map_min_y) /
                                  costmap_.resolution())));
+  if(costmap_.emptyRectangle(min_x,min_y,max_x,max_y)) return result;
   for (std::size_t y = min_y; y <= max_y; ++y) {
     for (std::size_t x = min_x; x <= max_x; ++x) {
+      const auto cost = costmap_.getCost(x, y);
+      // A free cell cannot affect collision, unknown policy, or max_cost.
+      if (cost == 0) continue;
       const double x0 = map_min_x + x * costmap_.resolution();
       const double y0 = map_min_y + y * costmap_.resolution();
       const double closest_x = std::clamp(pose.x, x0, x0 + costmap_.resolution());
@@ -151,7 +155,6 @@ CollisionResult CollisionChecker::checkCircle(
       const double dx = pose.x - closest_x;
       const double dy = pose.y - closest_y;
       if (dx * dx + dy * dy <= circle.radius * circle.radius) {
-        const auto cost = costmap_.getCost(x, y);
         merge(result, cost, blocked(cost));
       }
     }
@@ -183,10 +186,16 @@ CollisionResult CollisionChecker::checkPolygon(
   const std::size_t iy0 = static_cast<std::size_t>(std::floor((min_y-origin_y)/costmap_.resolution()));
   const std::size_t ix1 = std::min(costmap_.width()-1, static_cast<std::size_t>(std::floor((max_x-origin_x)/costmap_.resolution())));
   const std::size_t iy1 = std::min(costmap_.height()-1, static_cast<std::size_t>(std::floor((max_y-origin_y)/costmap_.resolution())));
+  // Exact broad phase: only rectangles containing exclusively zero-cost cells
+  // bypass geometry. Soft costs, unknown cells and map boundaries retain the
+  // original polygon/cell checks and max_cost semantics.
+  if(costmap_.emptyRectangle(ix0,iy0,ix1,iy1)) return result;
   for (std::size_t y=iy0; y<=iy1; ++y) for (std::size_t x=ix0; x<=ix1; ++x) {
+    const auto cost=costmap_.getCost(x,y);
+    if(cost==0) continue;
     const double x0=origin_x+x*costmap_.resolution(), y0=origin_y+y*costmap_.resolution();
     if (polygonIntersectsCell(world, x0, y0, x0+costmap_.resolution(), y0+costmap_.resolution())) {
-      const auto cost=costmap_.getCost(x,y); merge(result,cost,blocked(cost));
+      merge(result,cost,blocked(cost));
     }
   }
   return result;
@@ -208,6 +217,12 @@ CollisionResult CollisionChecker::checkMultiPolygon(
 CollisionResult CollisionChecker::validatePath(
     const std::vector<Pose2D>& path, const Footprint& footprint,
     double interpolation_step) const {
+  return validatePathUntil(path,footprint,interpolation_step,{});
+}
+
+CollisionResult CollisionChecker::validatePathUntil(
+    const std::vector<Pose2D>& path, const Footprint& footprint,
+    double interpolation_step,const std::function<bool()>& stopped) const {
   if (!std::isfinite(interpolation_step) || interpolation_step <= 0.0)
     throw std::invalid_argument("interpolation_step must be finite and positive");
   const auto errors = validateFootprint(footprint);
@@ -225,6 +240,7 @@ CollisionResult CollisionChecker::validatePath(
         static_cast<std::size_t>(std::ceil(std::hypot(dx,dy)/interpolation_step)),
         static_cast<std::size_t>(std::ceil(std::abs(dyaw)/kAngularInterpolationStep))});
     for (std::size_t n=0; n<steps; ++n) {
+      if(stopped && stopped()) return {true,false,combined.max_cost};
       const double t=static_cast<double>(n)/steps;
       const auto current=checkValidated(
           {from.x+t*dx,from.y+t*dy,from.yaw+t*dyaw},footprint);

@@ -23,6 +23,20 @@ enum class PlannerStatus {
 };
 
 struct PlannerDiagnostics {
+  double first_solution_time_ms{0.0};
+  double guide_time_ms{0.0};
+  double shortcut_time_ms{0.0};
+  double shortcut_gpu_time_ms{0.0};
+  std::uint32_t shortcut_candidates{0};
+  std::uint32_t shortcut_accepts{0};
+  double first_path_length{0.0};
+  std::uint32_t guide_attempts{0};
+  std::uint32_t guide_failures{0};
+  std::uint32_t guide_timeouts{0};
+  std::uint32_t guided_seeds{0};
+  std::uint32_t global_seeds{0};
+  std::uint32_t corridor_seeds{0};
+
   std::uint32_t continuity_blends{0};
   std::uint32_t continuity_stops{0};
   std::uint32_t continuity_collision_rejections{0};

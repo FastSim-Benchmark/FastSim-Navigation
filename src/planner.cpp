@@ -51,6 +51,15 @@ PlannerResult HybridAStar::plan(const PlanRequest& request, const PlannerConfig&
     return result;
   }
   CudaSeedConfig settings;
+  settings.enable_guided_sampling = config.enable_guided_sampling;
+  settings.guide_resolution = config.guide_resolution;
+  settings.guide_time_budget_seconds = config.guide_time_budget_seconds;
+  settings.guided_seed_fraction = config.guided_seed_fraction;
+  settings.global_seed_fraction = config.global_seed_fraction;
+  settings.guide_corridor_width = config.guide_corridor_width;
+  settings.quality_time_budget_seconds = config.quality_time_budget_seconds;
+  settings.in_place_rotation_penalty = config.in_place_rotation_penalty;
+
   settings.minimum_turning_radius = config.minimum_turning_radius;
   settings.allow_in_place_rotation = config.allow_in_place_rotation;
   settings.prefer_continuous_motion = config.prefer_continuous_motion;

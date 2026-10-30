@@ -234,6 +234,19 @@ void saveResultJson(const PlannerResult& result, const std::string& path) {
          << "\"obstacle_heuristic_cache_hit\": "
          << (d.obstacle_heuristic_cache_hit ? "true" : "false")
          << ", \"total_time_ms\": " << d.total_time_ms
+         << ", \"first_solution_time_ms\": " << d.first_solution_time_ms
+         << ", \"first_path_length\": " << d.first_path_length
+         << ", \"guide_time_ms\": " << d.guide_time_ms
+         << ", \"guide_attempts\": " << d.guide_attempts
+         << ", \"guide_failures\": " << d.guide_failures
+         << ", \"guide_timeouts\": " << d.guide_timeouts
+         << ", \"guided_seeds\": " << d.guided_seeds
+         << ", \"global_seeds\": " << d.global_seeds
+         << ", \"corridor_seeds\": " << d.corridor_seeds
+         << ", \"shortcut_time_ms\": " << d.shortcut_time_ms
+         << ", \"shortcut_gpu_time_ms\": " << d.shortcut_gpu_time_ms
+         << ", \"shortcut_candidates\": " << d.shortcut_candidates
+         << ", \"shortcut_accepts\": " << d.shortcut_accepts
          << ", \"search_time_ms\": " << d.search_time_ms
          << ", \"obstacle_heuristic_time_ms\": "
          << d.obstacle_heuristic_time_ms

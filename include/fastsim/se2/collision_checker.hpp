@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "fastsim/se2/costmap.hpp"
@@ -26,6 +27,12 @@ class CollisionChecker {
   CollisionResult validatePath(const std::vector<Pose2D>& path,
                                const Footprint& footprint,
                                double interpolation_step) const;
+  // Internal bounded validation. Interruption returns collision=true: an
+  // incompletely checked path must never be admitted as collision-free.
+  CollisionResult validatePathUntil(const std::vector<Pose2D>& path,
+                                   const Footprint& footprint,
+                                   double interpolation_step,
+                                   const std::function<bool()>& stopped) const;
 
  private:
   CollisionResult checkCircle(const Pose2D& pose,

@@ -28,6 +28,29 @@ Costmap::Costmap(std::size_t width, std::size_t height, double resolution,
       cells_.size() != width_ * height_) {
     throw std::invalid_argument("costmap cells size does not match width*height");
   }
+  const auto maximum=std::numeric_limits<std::size_t>::max();
+  if(width_==maximum || height_==maximum || width_+1>maximum/(height_+1)) return;
+  const auto stride=width_+1;
+  auto prefix=std::make_shared<std::vector<std::size_t>>(stride*(height_+1),0);
+  for(std::size_t y=0;y<height_;++y) {
+    std::size_t row=0;
+    for(std::size_t x=0;x<width_;++x) {
+      row+=cells_[y*width_+x]!=0;
+      (*prefix)[(y+1)*stride+x+1]=(*prefix)[y*stride+x+1]+row;
+    }
+  }
+  // Costmap has no in-place cell mutation. Copies share this immutable index;
+  // assignment/update replaces cells and index together, avoiding stale checks.
+  nonzero_prefix_=std::move(prefix);
+}
+
+bool Costmap::emptyRectangle(std::size_t x0,std::size_t y0,
+                            std::size_t x1,std::size_t y1) const noexcept {
+  if(!nonzero_prefix_ || x0>x1 || y0>y1 || !isInside(x1,y1)) return false;
+  const auto stride=width_+1;
+  const auto& prefix=*nonzero_prefix_;
+  return prefix[(y1+1)*stride+x1+1]-prefix[y0*stride+x1+1]
+      -prefix[(y1+1)*stride+x0]+prefix[y0*stride+x0]==0;
 }
 
 bool Costmap::worldToMap(double wx, double wy, GridIndex& out) const noexcept {

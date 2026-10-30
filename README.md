@@ -41,6 +41,13 @@ refinement prefers continuous motion while retaining the admitted route if
 refinement is unsuitable. The planner seeks a feasible path within its
 budget; it does not guarantee a globally optimal path or completeness.
 
+The default seed policy first checks a small direct-connection batch, then mixes
+50% coarse-route guidance, 30% global sampling, and 20% start/goal corridor
+sampling. Guidance has its own 20 ms budget; coarse failure triggers finer grids
+and never establishes infeasibility. Analytic shortcuts may improve a validated
+path within a short additional budget. See [household guidance and evaluation](docs/household-guidance.md)
+for configuration, real-robot asset extraction, and reproducible comparisons.
+
 ### GoalSet requests
 
 `PlanRequest.goals` accepts up to 256 world `(x, y, yaw)` poses. An empty vector
@@ -79,8 +86,8 @@ search has been removed. Existing `HybridAStar`, `PlannerConfig`, request/result
 Python array constructors, and CLI calls now execute the CUDA seed engine.
 
 Default limits are 20 seconds, 20 million evaluated poses and one million search
-records. The planner returns immediately after the first fully validated route;
-these limits never require it to exhaust its budget. Optional continuity
+records. The planner can spend a bounded interval improving the first validated
+route; these limits never require it to exhaust its budget. Optional continuity
 refinement is capped at 50 ms and 10% of the remaining deadline.
 Search storage grows on demand and GPU batch buffers are reused.
 

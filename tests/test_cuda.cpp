@@ -29,7 +29,52 @@ void valid(const Costmap& map,const PlanRequest& request,const CudaSeedResult& r
   CHECK(result.diagnostics.total_time_ms>0.0);
 }
 
-void parity() {
+void adaptiveSweep() {
+  using namespace cuda_detail;
+  std::vector<std::uint8_t> cells(200*100,0);
+  for(int x=0;x<200;++x) cells[x]=254;
+  Costmap map(200,100,0.01,0.0,0.0,std::move(cells));
+  DeviceBatch device(map,0);
+  const PolygonFootprint square{{{-0.1,-0.1},{0.1,-0.1},{0.1,0.1},{-0.1,0.1}}};
+  const std::vector<Footprint> footprints{CircleFootprint{0.1},square,
+      MultiPolygonFootprint{{square,PolygonFootprint{{{0.1,-0.02},{0.2,-0.02},{0.2,0.02},{0.1,0.02}}}}}};
+  std::vector<Seed> seeds(1);
+  seeds[0].start={0.4,0.112,0.0}; seeds[0].goal={1.4,0.112,0.0};
+  seeds[0].sample_count=101; seeds[0].segment_count=1;
+  std::vector<Segment> segments(kMaxSegments);
+  segments[0]={seeds[0].start,1.0,0.0,0.0,100};
+  for(const auto& footprint:footprints) for(bool graph:{false,true}) {
+    CHECK(!CollisionChecker(map,false).validatePath(
+        {seeds[0].start,seeds[0].goal},footprint,0.0005).collision);
+    device.prepare(footprint,1,128,false,graph,0.01);
+    // A 2 mm clearance is feasible despite the 10 mm broad sweep margin.
+    CHECK(!device.evaluate(seeds,segments)[0].collision);
+    CHECK(!device.evaluate(seeds,segments)[0].collision);
+    // Moving 3 mm into the wall must still be rejected.
+    auto blocked=seeds; auto blocked_segments=segments;
+    blocked[0].start.y-=0.003; blocked[0].goal.y-=0.003;
+    blocked_segments[0].start=blocked[0].start;
+    CHECK(device.evaluate(blocked,blocked_segments)[0].collision);
+  }
+  // Free endpoint samples cannot hide a collision inside a rotation/arc.
+  // Separately exercise analytic motion and position-linear playback.
+  for(bool playback:{false,true}) {
+    std::vector<std::uint8_t> obstacle(200*200,0);
+    obstacle[(playback?75:64)*200+(playback?75:85)]=254;
+    Costmap sweep(200,200,0.01,0.0,0.0,std::move(obstacle));
+    DeviceBatch check(sweep,0);
+    seeds[0].start={0.5,0.5,0.0}; seeds[0].goal={1.0,1.0,pi/2};
+    seeds[0].sample_count=2;
+    segments[0]={seeds[0].start,pi/4,2.0,0.0,1};
+    Footprint tiny=CircleFootprint{0.001};
+    CHECK(!CollisionChecker(sweep,false).check(seeds[0].start,tiny).collision);
+    CHECK(!CollisionChecker(sweep,false).check(seeds[0].goal,tiny).collision);
+    check.prepare(tiny,1,2,false,true,0.8);
+    CHECK(check.evaluate(seeds,segments)[0].collision);
+  }
+}
+
+void parity(bool uniform_tiles=false) {
   std::vector<std::uint8_t> cells(40*40,0);
   for(int y=0;y<40;++y) for(int x=0;x<40;++x) {
     const auto hash=(x*73+y*137)%29;
@@ -37,6 +82,7 @@ void parity() {
     if(hash==1) cells[y*40+x]=255;
     if(hash==2) cells[y*40+x]=253;
     if(hash==3) cells[y*40+x]=100;
+    if(uniform_tiles) cells[y*40+x]=std::vector<std::uint8_t>{0,42,253,254,255}[(x/8+y/8)%5];
   }
   Costmap map(40,40,0.1,-2.0,-2.0,std::move(cells));
   cuda_detail::DeviceBatch device(map,0);
@@ -103,7 +149,7 @@ void goalsets() {
 }  // namespace
 
 int main() {
-  parity();
+  adaptiveSweep(); parity(); parity(true);
   goalsets();
   Costmap map(160,160,0.05,0.0,0.0,std::vector<std::uint8_t>(160*160,0));
   CudaSeedPlanner planner(map);

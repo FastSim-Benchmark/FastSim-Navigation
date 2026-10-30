@@ -120,6 +120,23 @@ int main() {
   assert(!checker.check({1.0,1.0,0.0}, multi).collision);
   assert(checker.validatePath({{1.5,2.5,0.0},{5.5,2.5,0.0}},
                               CircleFootprint{0.2},0.25).collision);
+  // Free-space acceleration must retain soft/unknown costs and follow map
+  // replacement even when an existing checker still refers to that map.
+  Costmap changing(4,4,1.0,0.0,0.0,std::vector<std::uint8_t>(16,0));
+  CollisionChecker changing_checker(changing,true);
+  assert(!changing_checker.check({2.5,2.5,0.0},CircleFootprint{.2}).collision);
+  for(std::uint8_t value:{std::uint8_t{42},std::uint8_t{253},std::uint8_t{254},std::uint8_t{255}}) {
+    std::vector<std::uint8_t> occupied(16,0); occupied[10]=value;
+    changing=Costmap(4,4,1.0,0.0,0.0,std::move(occupied));
+    const auto observed=changing_checker.check({2.5,2.5,0.0},CircleFootprint{.2});
+    assert(observed.max_cost==value);
+    assert(observed.collision==(value==254));
+  }
+  assert(changing_checker.check({-.1,1.,0.0},rectangle).outside_map);
+  int probes=0;
+  assert(changing_checker.validatePathUntil({{.5,.5,0.0},{2.5,.5,0.0}},
+      CircleFootprint{.1},.01,[&]{return ++probes==3;}).collision);
+  assert(probes==3);
   const Costmap inflated=inflateCostmap(collision_map,2.0,0.5,1.0);
   assert(inflated.getCost(3,2)==254);
   assert(inflated.getCost(3,3)>inflated.getCost(3,4));
