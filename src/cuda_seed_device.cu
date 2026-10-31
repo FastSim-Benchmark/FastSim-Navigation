@@ -47,7 +47,7 @@ template <class T> class Buffer {
 
 constexpr int kTileSize=8;
 constexpr std::uint16_t kMixedTile=256;
-struct Polygon { int first; int count; double radius; };
+struct Polygon { int first; int count; double radius; int convex{0}; };
 struct Map {
   const std::uint8_t* cells;
   const std::uint32_t* nonzero_prefix;
@@ -185,6 +185,26 @@ __device__ bool overlapsCell(const Point2D* vertices, int count, Pose2D pose,
   return false;
 }
 
+// A convex polygon and an axis-aligned cell separate only on the cell's
+// two axes or an edge normal of the polygon. The AABB test in checkPose
+// covers the former; these half-space tests cover the latter. Concave
+// polygons retain the general intersection test above.
+__device__ bool convexOverlapsCell(const Point2D* vertices, int count, int winding,
+    Pose2D pose, double c, double s, double x, double y, double extent) {
+  auto a=vertices[count-1];
+  for(int i=0;i<count;++i) {
+    const auto b=vertices[i];
+    const double nx=winding*(b.y-a.y),ny=winding*(a.x-b.x);
+    const double wx=c*nx-s*ny,wy=s*nx+c*ny;
+    const double low=wx*((wx>=0.0?x:x+extent)-pose.x)+
+                     wy*((wy>=0.0?y:y+extent)-pose.y);
+    // A tolerance can only keep an ambiguous contact blocked.
+    if(low>nx*a.x+ny*a.y+1e-12) return false;
+    a=b;
+  }
+  return true;
+}
+
 __device__ Check checkPose(Map map, Pose2D pose, Polygon polygon, const Point2D* points) {
   Check result{};
   const double c=cos(pose.yaw),s=sin(pose.yaw);
@@ -225,9 +245,13 @@ __device__ Check checkPose(Map map, Pose2D pose, Polygon polygon, const Point2D*
       const unsigned int cost=uniform?tile:map.cells[y*map.width+x];
       if(!cost) continue;
       const double wx=map.x+x*map.resolution,wy=map.y+y*map.resolution;
+      if(wx>max_x || wy>max_y || wx+extent<min_x || wy+extent<min_y) continue;
       bool overlap;
       if(polygon.count) {
-        overlap=overlapsCell(vertices,polygon.count,pose,c,s,wx-map.margin,wy-map.margin,extent+2.0*map.margin);
+        overlap=polygon.convex?
+            convexOverlapsCell(vertices,polygon.count,polygon.convex,pose,c,s,
+                               wx-map.margin,wy-map.margin,extent+2.0*map.margin):
+            overlapsCell(vertices,polygon.count,pose,c,s,wx-map.margin,wy-map.margin,extent+2.0*map.margin);
       } else {
         const double dx=pose.x-fmin(fmax(pose.x,wx),wx+extent);
         const double dy=pose.y-fmin(fmax(pose.y,wy),wy+extent);
@@ -522,7 +546,17 @@ void DeviceBatch::prepare(const Footprint& footprint,int seeds,int samples,bool 
   auto add=[&](const PolygonFootprint& polygon) {
     double radius=0.0;
     for(const auto point:polygon.points) radius=std::max(radius,std::hypot(point.x,point.y));
-    polygons.push_back({static_cast<int>(points.size()),static_cast<int>(polygon.points.size()),radius});
+    double area=0.0;
+    auto a=polygon.points.back();
+    for(const auto b:polygon.points) {area+=a.x*b.y-a.y*b.x; a=b;}
+    int convex=area>0.0?1:(area<0.0?-1:0);
+    a=polygon.points.back();
+    for(const auto b:polygon.points) {
+      for(const auto p:polygon.points)
+        if(convex*((b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x))<0.0) convex=0;
+      a=b;
+    }
+    polygons.push_back({static_cast<int>(points.size()),static_cast<int>(polygon.points.size()),radius,convex});
     points.insert(points.end(),polygon.points.begin(),polygon.points.end());
   };
   if(const auto* circle=std::get_if<CircleFootprint>(&footprint)) polygons.push_back({0,0,circle->radius});

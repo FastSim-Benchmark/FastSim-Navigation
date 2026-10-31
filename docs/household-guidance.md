@@ -297,3 +297,47 @@ and two episodes for in-place turns, always on paired successful tasks. The
 local report includes all 300 original-left/repaired-right figures, CSV data,
 input/source/binary hashes, and separate longer-budget figures. Private scene
 and robot assets remain outside this source repository.
+
+### Follow-up: convex collision acceleration and 060/221/234 recovery
+
+The 060/221 regressions above consumed their coarse-phase allowance before
+reaching a solution, leaving insufficient time for the fine fallback. Task 234
+also failed in the original baseline. Profiling exposed the cost of applying
+the general polygon/cell intersection routine to the G2 asset's 57 parts and
+2,862 vertices. These parts are convex; repeated point-in-polygon and edge
+intersection operations were unnecessary.
+
+The CUDA checker now verifies convexity when preparing a footprint and uses
+separating-axis tests for convex parts: the polygon AABB supplies the two cell
+axes, and polygon edge normals supply the remaining axes. Clockwise input and
+collinear edges are supported. Concave or degenerate parts retain the general
+intersection implementation. Full footprint geometry, cell resolution, sweep
+bounds/subdivision, unknown policy and collision admission remain unchanged.
+No search ordering, phase allocations, sampling limits or quality budgets were
+changed in this follow-up.
+
+On the same frozen 300 positive-feasibility tasks, all 300 succeeded inside
+the unchanged 5 s soft budget (previously 297). Mean planning time including
+failures fell from the historical 1.457 s to 0.254 s; current P95 is 0.472 s.
+The historical comparison is not a freshly paired end-to-end timing run.
+Primary 060/221/234 times were 0.539/0.523/0.606 s. Five further repetitions
+per task took 0.533–0.552/0.522–0.541/0.606–0.625 s, all successful.
+019 and 097 also passed five repetitions each. All 300 primary paths and all
+25 repeated paths passed the frozen independent CPU checker at 5 mm; the five
+target paths additionally passed 0.5 mm checks, and their repeated pose arrays
+are identical. Native CTest passed 7/7, including convex/concave CPU parity,
+clockwise and high-vertex-count polygons, contact cases and swept collisions.
+
+A separate audit submitted 49,152 identical motion candidates to the old and
+new GPU implementations, alternating execution order with CUDA graphs both
+on and off. Collision decisions and free-candidate costs matched throughout;
+aggregate GPU time decreased from 6,973.60 ms to 695.725 ms. Reference poses
+were used only to locate this collision audit, never as planner input.
+
+On 297 paired successes against the immediately preceding implementation,
+mean length was 12.412 to 12.406 m, cumulative yaw 5.288 to 5.250 rad, and
+in-place rotation episodes 3.943 to 3.845. None crossed the established
+regression thresholds (time: 30% and 200 ms; length: 5%; rotations: two
+episodes). This does not mean every path improves or that the planner is
+complete. In particular, 234's fast lattice route has nine rotation episodes;
+the earlier 13.809 s fine-search route had one, under a different budget.

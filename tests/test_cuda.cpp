@@ -89,7 +89,17 @@ void parity(bool uniform_tiles=false) {
   const PolygonFootprint rectangle{{{-0.2,-0.1},{0.2,-0.1},{0.2,0.1},{-0.2,0.1}}};
   const PolygonFootprint concave{{{-0.3,-0.2},{0.3,-0.2},{0.3,0.0},{0.0,0.0},{0.0,0.3},{-0.3,0.3}}};
   const MultiPolygonFootprint multi{{rectangle,PolygonFootprint{{{0.3,-0.05},{0.5,-0.05},{0.5,0.05},{0.3,0.05}}}}};
-  const std::vector<Footprint> footprints{CircleFootprint{0.13},rectangle,concave,multi};
+  PolygonFootprint clockwise=rectangle;
+  std::reverse(clockwise.points.begin(),clockwise.points.end());
+  PolygonFootprint many_vertices;
+  for(int i=0;i<96;++i) {
+    const double angle=2*pi*i/96;
+    many_vertices.points.push_back({0.15+0.32*std::cos(angle),-0.08+0.07*std::sin(angle)});
+  }
+  const PolygonFootprint triangle{{{-0.31,-0.02},{0.43,0.01},{-0.17,0.09}}};
+  const PolygonFootprint collinear{{{-0.2,-0.1},{0.0,-0.1},{0.2,-0.1},{0.2,0.1},{-0.2,0.1}}};
+  const std::vector<Footprint> footprints{CircleFootprint{0.13},rectangle,clockwise,
+      concave,multi,many_vertices,triangle,collinear};
   std::vector<cuda_detail::Seed> seeds(512);
   std::vector<cuda_detail::Segment> segments(seeds.size()*cuda_detail::kMaxSegments);
   for(std::size_t i=0;i<seeds.size();++i) {
@@ -107,6 +117,31 @@ void parity(bool uniform_tiles=false) {
       if(!expected.collision) CHECK(checks[i].max_cost==expected.max_cost);
     }
     CHECK(device.graphReplayed()==graph);
+  }
+}
+
+void convexContacts() {
+  // SAT must retain contacts at an edge or vertex, including clockwise input.
+  std::vector<std::uint8_t> cells(40*40,0); cells[20*40+20]=254;
+  Costmap map(40,40,0.05,0.0,0.0,std::move(cells));
+  cuda_detail::DeviceBatch device(map,0);
+  const PolygonFootprint box{{{-.2,-.1},{.2,-.1},{.2,.1},{-.2,.1}}};
+  const PolygonFootprint tip{{{-.2,-.1},{.2,0.0},{-.2,.1}}};
+  for(auto footprint:{box,tip}) for(bool clockwise:{false,true}) {
+    if(clockwise) std::reverse(footprint.points.begin(),footprint.points.end());
+    std::vector<cuda_detail::Seed> seeds(3);
+    std::vector<cuda_detail::Segment> segments(3*cuda_detail::kMaxSegments);
+    for(int i=0;i<3;++i) {
+      seeds[i].start={.8+(i-1)*1e-7,1.025,0.0};
+      seeds[i].goal=seeds[i].start; seeds[i].sample_count=1;
+    }
+    for(bool graph:{false,true}) {
+      device.prepare(footprint,3,2,false,graph);
+      const auto checks=device.evaluate(seeds,segments);
+      CHECK(!checks[0].collision); CHECK(checks[1].collision); CHECK(checks[2].collision);
+      for(int i=0;i<3;++i)
+        CHECK(bool(checks[i].collision)==CollisionChecker(map,false).check(seeds[i].start,footprint).collision);
+    }
   }
 }
 
@@ -149,7 +184,7 @@ void goalsets() {
 }  // namespace
 
 int main() {
-  adaptiveSweep(); parity(); parity(true);
+  adaptiveSweep(); parity(); parity(true); convexContacts();
   goalsets();
   Costmap map(160,160,0.05,0.0,0.0,std::vector<std::uint8_t>(160*160,0));
   CudaSeedPlanner planner(map);
