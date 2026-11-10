@@ -18,6 +18,7 @@
 #include "route_shortcut.hpp"
 #include "yaw_bounds.hpp"
 #include "cuda_systematic_search.hpp"
+#include "path_consistency.hpp"
 
 namespace fastsim::se2 {
 namespace {
@@ -382,6 +383,7 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
   const double step=std::min({config.collision_check_step,config.path_output_spacing,map.resolution()*0.5});
   const auto accept=[&](std::vector<Pose2D> path,double rotation,std::vector<PathSegment> curves) {
       if(path.empty()) return false;
+      if(!detail::samplesMatchSegments(path,curves)) return false;
       double end_yaw;
       if(request.yaw_bounds && !cuda_detail::boundedYawSegments(request,request.start.yaw,
           curves.data(),static_cast<int>(curves.size()),end_yaw)) return false;
@@ -425,6 +427,7 @@ CudaSeedResult CudaSeedPlanner::plan(const PlanRequest& request,const CudaSeedCo
       // Bounded requests retain the certified analytic route: Bezier heading
       // extrema are not certified by the optional continuity refiner.
       path.back()=*selected;  // Preserve the exact accepted goal coordinates.
+      if(!detail::samplesMatchSegments(path,curves)) return false;
       result.diagnostics.smoothing_time_ms=milliseconds(smoothing_start);
       result.diagnostics.continuity_blends=continuity.blends;
       result.diagnostics.continuity_stops=continuity.stops;

@@ -35,6 +35,39 @@ class CudaBindingsTest(unittest.TestCase):
         self.request.goal_revision = 8
         self.request.robot_revision = 9
 
+    def test_near_collinear_goal_keeps_exact_samples_and_analytic_segments(self):
+        self.request.start = core.Pose2D(3.0239229795399076, 2.8103657091830545, 2.4141095405006605)
+        self.request.goal = core.Pose2D(2.8745525541210384, 2.943364286324128, 2.4141093812425183)
+        self.request.yaw_bounds = (-63.44543735929487, 62.21826655916216)
+        for facade in (False, True):
+            with self.subTest(facade=facade):
+                planner = core.HybridAStar(self.costmap) if facade else self.planner
+                config = core.PlannerConfig() if facade else cuda.CudaSeedConfig()
+                config.allow_reverse = False
+                config.allow_in_place_rotation = True
+                config.collision_check_step = 0.01
+                config.path_output_spacing = 0.01
+                result = planner.plan(self.request, config)
+                self.assertEqual(result.status, core.PlannerStatus.SUCCESS, result.message)
+                np.testing.assert_allclose(
+                    result.path_array[-1],
+                    [self.request.goal.x, self.request.goal.y, self.request.goal.yaw],
+                    atol=1e-12, rtol=0,
+                )
+                offset = 0
+                for segment in result.segments:
+                    for index in range(segment.sample_count + 1):
+                        expected = segment.position(index / segment.sample_count)
+                        actual = result.path_array[offset + index]
+                        self.assertLessEqual(math.hypot(actual[0] - expected.x, actual[1] - expected.y), 1e-7)
+                        self.assertLessEqual(abs(math.atan2(math.sin(actual[2] - expected.yaw),
+                                                           math.cos(actual[2] - expected.yaw))), 1e-7)
+                    offset += segment.sample_count
+                self.assertEqual(offset, len(result.path_array) - 1)
+                self.assertFalse(core.CollisionChecker(self.costmap, False).validate_path(
+                    result.path, self.request.footprint, 0.005,
+                ).collision)
+
     def test_plan_and_revisions(self):
         config = cuda.CudaSeedConfig()
         self.assertEqual(config.validate(), [])
@@ -210,7 +243,9 @@ for planner_type in (cuda.CudaSeedPlanner, core.HybridAStar):
         raise AssertionError('CUDA silently succeeded without a visible device')
 """
         subprocess.run(
-            [sys.executable, "-S", "-c", script],
+            # Keep editable-install import hooks; -S discards the .pth hook
+            # that resolves the installed extension beside the source package.
+            [sys.executable, "-c", script],
             env=dict(os.environ, CUDA_VISIBLE_DEVICES=""),
             check=True,
             timeout=15,

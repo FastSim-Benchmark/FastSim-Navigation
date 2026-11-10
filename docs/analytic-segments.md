@@ -26,6 +26,14 @@ Consumers must preserve continuous yaw winding. The sum of `sample_count` is
 samples and segments. These are actual planner primitives, not curves fitted to
 the exported points after collision checking.
 
+Candidate admission also checks every sample against its retained analytic
+primitive, using a 1e-7 metre Euclidean position bound and a 1e-7 radian wrapped
+yaw bound. Replacing a near endpoint with the exact selected goal must satisfy
+the same check. Inconsistent candidates are rejected and search continues;
+arrival tolerances and collision checks do not change. This prevents a tiny
+Dubins endpoint discrepancy from reaching a timing consumer as a successful
+but internally inconsistent path.
+
 ## Collision envelope for a timing consumer
 
 Let `step` be the planner's effective collision sampling step, and `R` the
